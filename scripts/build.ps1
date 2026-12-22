@@ -13,5 +13,5 @@ if (-not (Test-Path -LiteralPath $gradle)) { $gradle = Join-Path $project 'gradl
 & $gradle @tasks --console=plain
 if ($LASTEXITCODE -ne 0) { throw 'Build or tests failed.' }
 New-Item -ItemType Directory -Force "$project/deliverables" | Out-Null
-Copy-Item -LiteralPath "$project/app/build/outputs/apk/debug/app-debug.apk" -Destination "$project/deliverables/Nihil-and-catz.apk" -Force
-Get-FileHash -LiteralPath "$project/deliverables/Nihil-and-catz.apk" -Algorithm SHA256
+Copy-Item -LiteralPath "$project/app/build/outputs/apk/debug/app-debug.apk" -Destination "$project/deliverables/Sticker-Studio.apk" -Force
+Get-FileHash -LiteralPath "$project/deliverables/Sticker-Studio.apk" -Algorithm SHA256

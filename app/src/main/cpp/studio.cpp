@@ -89,10 +89,21 @@ extern "C" JNIEXPORT void JNICALL Java_com_stickerstudio_NativeWebp_addFrame(JNI
     if(!enc || AndroidBitmap_getInfo(e,bitmap,&bi)!=0 || bi.width!=512 || bi.height!=512 || bi.format!=ANDROID_BITMAP_FORMAT_RGBA_8888){fail(e,"Invalid encoder frame");return;}
     if(AndroidBitmap_lockPixels(e,bitmap,&src)!=0){fail(e,"Cannot lock bitmap");return;}
     auto& rgba=enc->rgba;
-    for(int y=0;y<512;y++) for(int x=0;x<512;x++){
-        auto* p=static_cast<uint8_t*>(src)+y*bi.stride+x*4; auto* q=rgba.data()+(y*512+x)*4; int a=p[3]; q[3]=a;
-        if(a==255) { q[0]=p[0];q[1]=p[1];q[2]=p[2]; }
-        else for(int c=0;c<3;c++)q[c]=a?std::min(255,(p[c]*255+a/2)/a):0;
+    for(int y=0;y<512;y++){
+        auto* rowSrc=static_cast<uint8_t*>(src)+y*bi.stride;
+        auto* rowDst=rgba.data()+y*512*4;
+        for(int x=0;x<512;x++){
+            auto* p=rowSrc+x*4; auto* q=rowDst+x*4; int a=p[3];
+            if(a==255){ memcpy(q,p,4); }
+            else if(a==0){ q[0]=0; q[1]=0; q[2]=0; q[3]=0; }
+            else {
+                const int halfA=a/2;
+                q[0]=std::min(255,(p[0]*255+halfA)/a);
+                q[1]=std::min(255,(p[1]*255+halfA)/a);
+                q[2]=std::min(255,(p[2]*255+halfA)/a);
+                q[3]=a;
+            }
+        }
     }
     AndroidBitmap_unlockPixels(e,bitmap); WebPPicture pic; WebPPictureInit(&pic); pic.width=512;pic.height=512;pic.use_argb=1;
     bool ok=WebPPictureImportRGBA(&pic,rgba.data(),512*4) && WebPAnimEncoderAdd(enc->encoder,&pic,time,&enc->config);

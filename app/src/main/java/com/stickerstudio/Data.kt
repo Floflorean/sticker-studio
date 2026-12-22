@@ -3,6 +3,8 @@ package com.stickerstudio
 import android.content.Context
 import android.net.Uri
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
@@ -16,7 +18,12 @@ data class Pack(
     val tray: String = "",
     val exposed: Boolean = false,
     val created: Long = System.currentTimeMillis(),
-)
+    val author: String = "",
+    val kind: String = "pack",
+) {
+    val isSystem: Boolean
+        get() = kind != "pack"
+}
 
 @Entity(
     tableName = "stickers",
@@ -81,12 +88,26 @@ interface StudioDao {
     @Query("DELETE FROM stickers WHERE id=:id") fun deleteSticker(id: String)
 }
 
-@Database(entities = [Pack::class, Sticker::class], version = 1, exportSchema = false)
+@Database(entities = [Pack::class, Sticker::class], version = 3, exportSchema = false)
 abstract class StudioDatabase : RoomDatabase() {
     abstract fun dao(): StudioDao
 
     companion object {
         @Volatile private var instance: StudioDatabase? = null
+
+        private val MIGRATION_1_2 =
+            object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE packs ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+                }
+            }
+
+        private val MIGRATION_2_3 =
+            object : Migration(2, 3) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE packs ADD COLUMN kind TEXT NOT NULL DEFAULT 'pack'")
+                }
+            }
 
         fun get(context: Context): StudioDatabase =
             instance
@@ -97,6 +118,7 @@ abstract class StudioDatabase : RoomDatabase() {
                                 StudioDatabase::class.java,
                                 "studio.db",
                             )
+                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                             .build()
                             .also { instance = it }
                 }
@@ -136,23 +158,34 @@ class Repository(val context: Context) {
         )
     }
 
-    fun create(name: String, animated: Boolean = false): Pack {
+    fun create(name: String, animated: Boolean = false, author: String = ""): Pack {
         require(name.trim().isNotEmpty() && name.trim().length <= 128) {
             "Use a name from 1 to 128 characters."
         }
-        return Pack(name = name.trim(), animated = animated).also {
-            dao.insert(it)
-            notifyChange()
-        }
+        return Pack(
+                name = name.trim(),
+                animated = animated,
+                author = author.trim().take(128),
+            )
+            .also {
+                dao.insert(it)
+                notifyChange()
+            }
     }
 
-    fun rename(id: String, name: String) {
+    fun rename(id: String, name: String, author: String = "") {
         require(name.trim().isNotEmpty() && name.trim().length <= 128) {
             "Use a name from 1 to 128 characters."
         }
         db.runInTransaction {
             val p = dao.pack(id)!!.pack
-            dao.update(p.copy(name = name.trim(), version = p.version + 1))
+            dao.update(
+                p.copy(
+                    name = name.trim(),
+                    author = author.trim().take(128),
+                    version = p.version + 1,
+                )
+            )
         }
         notifyChange()
     }
@@ -197,6 +230,132 @@ class Repository(val context: Context) {
         notifyChange()
     }
 
+    fun ensureSystemFolders() {
+        db.runInTransaction {
+            val all = dao.all()
+            if (all.none { it.pack.kind == "unpacked" }) {
+                dao.insert(
+                    Pack(
+                        id = UNPACKED_ID,
+                        name = "Unpacked",
+                        animated = false,
+                        kind = "unpacked",
+                    )
+                )
+            }
+            if (all.none { it.pack.kind == "archived" }) {
+                dao.insert(
+                    Pack(
+                        id = ARCHIVED_ID,
+                        name = "Archived",
+                        animated = false,
+                        kind = "archived",
+                    )
+                )
+            }
+        }
+    }
+
+    fun unpackedId(): String {
+        ensureSystemFolders()
+        return dao.all().first { it.pack.kind == "unpacked" }.pack.id
+    }
+
+    fun archivedId(): String {
+        ensureSystemFolders()
+        return dao.all().first { it.pack.kind == "archived" }.pack.id
+    }
+
+    companion object {
+        const val UNPACKED_ID = "system-unpacked"
+        const val ARCHIVED_ID = "system-archived"
+    }
+
+    fun moveToPack(stickers: List<Sticker>, targetPackId: String): Int {
+        val toMove = stickers.filter { it.packId != targetPackId }
+        if (toMove.isEmpty()) return 0
+        val targetBefore = dao.pack(targetPackId) ?: error("Destination pack was deleted")
+        if (!targetBefore.pack.isSystem) {
+            val slotsLeft = 30 - targetBefore.stickers.size
+            require(toMove.size <= slotsLeft) {
+                "Target pack only has $slotsLeft slot${if (slotsLeft == 1) "" else "s"} left."
+            }
+        }
+        val targetDir = folder(targetPackId)
+        val copiedFiles = mutableListOf<File>()
+        val sourcePackIds = toMove.map { it.packId }.toSet()
+        try {
+            toMove.forEach { s ->
+                val srcAsset = file(s)
+                if (srcAsset.isFile) {
+                    val dstAsset = File(targetDir, s.asset)
+                    srcAsset.copyTo(dstAsset, overwrite = true)
+                    copiedFiles += dstAsset
+                }
+                val srcOrig = original(s)
+                if (srcOrig.isFile) {
+                    val dstOrig = File(targetDir, s.original)
+                    srcOrig.copyTo(dstOrig, overwrite = true)
+                    copiedFiles += dstOrig
+                }
+            }
+            var newTray = targetBefore.pack.tray
+            if (newTray.isBlank()) {
+                val firstAsset = File(targetDir, toMove.first().asset)
+                if (firstAsset.isFile) {
+                    val bmp = MediaEngine.firstFrame(firstAsset)
+                    try {
+                        val trayName = "tray_${UUID.randomUUID()}.png"
+                        val trayFile = File(targetDir, trayName)
+                        MediaEngine.writeTray(bmp, trayFile)
+                        copiedFiles += trayFile
+                        newTray = trayName
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+            db.runInTransaction {
+                val currentTarget = dao.pack(targetPackId) ?: error("Destination pack was deleted")
+                var nextPos = (currentTarget.stickers.maxOfOrNull { it.position } ?: -1) + 1
+                toMove.forEach { s ->
+                    val currentSticker = dao.sticker(s.id) ?: return@forEach
+                    dao.update(currentSticker.copy(packId = targetPackId, position = nextPos++))
+                }
+                dao.update(
+                    currentTarget.pack.copy(
+                        version = currentTarget.pack.version + 1,
+                        tray = newTray,
+                    )
+                )
+                sourcePackIds.forEach { srcId ->
+                    val srcPack = dao.pack(srcId) ?: return@forEach
+                    val remaining = srcPack.stickers
+                    val srcTray = if (remaining.isEmpty()) "" else srcPack.pack.tray
+                    dao.update(
+                        srcPack.pack.copy(
+                            version = srcPack.pack.version + 1,
+                            tray = srcTray,
+                            exposed = srcPack.pack.exposed && remaining.size >= 3,
+                        )
+                    )
+                    if (srcPack.pack.exposed && remaining.size >= 3) {
+                        normalizePublished(srcId)
+                    }
+                }
+                if (currentTarget.pack.exposed && !currentTarget.pack.isSystem) {
+                    normalizePublished(targetPackId)
+                }
+            }
+        } catch (e: Exception) {
+            copiedFiles.forEach { it.delete() }
+            throw e
+        }
+        sourcePackIds.forEach { cleanup(it) }
+        notifyChange()
+        return toMove.size
+    }
+
     fun chooseTray(s: Sticker) {
         val current = dao.sticker(s.id) ?: error("Sticker was removed")
         val bitmap = MediaEngine.firstFrame(file(current))
@@ -235,6 +394,9 @@ class Repository(val context: Context) {
         try {
             db.runInTransaction {
                 val c = dao.pack(id) ?: error("Pack was deleted")
+                require(!c.pack.isSystem) {
+                    "Move stickers into a regular pack to add them to WhatsApp."
+                }
                 require(issues(c).isEmpty()) { issues(c).joinToString("\n") }
                 val animated = c.stickers.any { it.duration > 0 }
                 c.stickers.forEach { s ->

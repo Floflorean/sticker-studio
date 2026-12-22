@@ -59,12 +59,21 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf<String?>(null)
     var progress by mutableFloatStateOf(0f)
+    private var editorSaveJob: Job? = null
     private var editorState by mutableStateOf<EditorTarget?>(null)
     var editor: EditorTarget?
         get() = editorState
         set(value) {
             editorState = value
-            value?.persist = { SessionStore.saveEditor(sessions, value) }
+            editorSaveJob?.cancel()
+            value?.persist = {
+                editorSaveJob?.cancel()
+                editorSaveJob =
+                    viewModelScope.launch(Dispatchers.IO) {
+                        delay(250)
+                        SessionStore.saveEditor(sessions, value)
+                    }
+            }
             SessionStore.saveEditor(sessions, value)
         }
 
@@ -80,6 +89,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val restored = mutate {
+                repo.ensureSystemFolders()
                 val contents = repo.dao.all()
                 contents.forEach { repo.cleanup(it.pack.id) }
                 val originals = contents.flatMap { it.stickers }.map { it.original }
@@ -121,9 +131,9 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun create(name: String, onCreated: (Pack) -> Unit = {}) {
+    fun create(name: String, author: String = "", onCreated: (Pack) -> Unit = {}) {
         action {
-            val p = repo.create(name)
+            val p = repo.create(name, author = author)
             withContext(Dispatchers.Main) { onCreated(p) }
         }
     }
@@ -133,17 +143,26 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
             message = "Finish or cancel the current operation before importing more files."
             return
         }
-        busy = "Copying shared files"
+        busy = "Checking shared files"
         progress = 0f
         work =
             viewModelScope.launch {
                 val collected = mutableListOf<ImportItem>()
+                val archiveUris = mutableListOf<Uri>()
                 val failures = mutableListOf<String>()
                 try {
+                    val app = getApplication<Application>()
                     for ((i, uri) in uris.withIndex()) {
                         ensureActive()
                         try {
-                            mutate { collected += ImportItem(MediaEngine.copyIncoming(getApplication(), uri)) }
+                            val isArchive = withContext(Dispatchers.IO) {
+                                WastickersArchive.isArchiveUri(app, uri)
+                            }
+                            if (isArchive) {
+                                archiveUris += uri
+                            } else {
+                                mutate { collected += ImportItem(MediaEngine.copyIncoming(app, uri)) }
+                            }
                         } catch (c: CancellationException) {
                             throw c
                         } catch (e: Exception) {
@@ -154,6 +173,239 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                 } finally {
                     pending = pending + collected
                     errors = errors + failures
+                    busy = null
+                }
+                if (archiveUris.isNotEmpty()) {
+                    importWastickers(archiveUris)
+                }
+            }
+    }
+
+    fun importWastickers(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (busy != null) {
+            message = "Finish or cancel the current operation before importing more files."
+            return
+        }
+        busy = "Importing sticker pack"
+        progress = 0f
+        work =
+            viewModelScope.launch {
+                val app = getApplication<Application>()
+                val failures = mutableListOf<String>()
+                var totalImported = 0
+                var packsCreated = 0
+                var firstPackId: String? = null
+                var lastPackName = ""
+                try {
+                    for ((archiveIdx, uri) in uris.withIndex()) {
+                        ensureActive()
+                        val tempRoot = File(app.cacheDir, "wastickers_${UUID.randomUUID()}")
+                        try {
+                            val extracted =
+                                withContext(Dispatchers.IO) {
+                                    WastickersArchive.extractWastickers(app, uri, tempRoot)
+                                }
+                            failures += extracted.warnings
+                            if (extracted.stickerFiles.isEmpty()) {
+                                failures += "${extracted.name}: No sticker images found in archive."
+                                continue
+                            }
+                            val chunks = extracted.stickerFiles.chunked(30)
+                            val totalStickers = extracted.stickerFiles.size
+                            var processedInArchive = 0
+                            for ((chunkIdx, chunk) in chunks.withIndex()) {
+                                ensureActive()
+                                val packName =
+                                    if (chunks.size == 1) extracted.name
+                                    else "${extracted.name.take(120)} (${chunkIdx + 1})"
+                                var createdPackId: String? = null
+                                mutate {
+                                    val pack = repo.create(packName, author = extracted.author)
+                                    createdPackId = pack.id
+                                    packsCreated++
+                                    if (firstPackId == null) {
+                                        firstPackId = pack.id
+                                        lastPackName = pack.name
+                                    }
+                                    val dir = repo.folder(pack.id)
+                                    var trayName = ""
+                                    var insertedCount = 0
+                                    if (chunkIdx == 0 && extracted.trayFile != null) {
+                                        runCatching {
+                                            val bmp = MediaEngine.firstFrame(extracted.trayFile)
+                                            try {
+                                                val tn = "tray_${UUID.randomUUID()}.png"
+                                                MediaEngine.writeTray(bmp, File(dir, tn))
+                                                trayName = tn
+                                            } finally {
+                                                bmp.recycle()
+                                            }
+                                        }
+                                    }
+                                    for (stickerFile in chunk) {
+                                        ensureActive()
+                                        val sid = UUID.randomUUID().toString()
+                                        val out = File(dir, "$sid.webp")
+                                        val original =
+                                            File(dir, "${sid}_original_${stickerFile.name}")
+                                        var committed = false
+                                        try {
+                                            val media =
+                                                MediaEngine.inspect(stickerFile, stickerFile.name)
+                                            val duration =
+                                                MediaEngine.convert(media, Edit(), out) {}
+                                            stickerFile.copyTo(original, overwrite = true)
+                                            if (trayName.isEmpty()) {
+                                                val b = MediaEngine.firstFrame(out)
+                                                try {
+                                                    val tn = "tray_${UUID.randomUUID()}.png"
+                                                    MediaEngine.writeTray(b, File(dir, tn))
+                                                    trayName = tn
+                                                } finally {
+                                                    b.recycle()
+                                                }
+                                            }
+                                            repo.db.runInTransaction {
+                                                val current =
+                                                    repo.dao.pack(pack.id)
+                                                        ?: error("Pack was deleted")
+                                                repo.dao.insert(
+                                                    Sticker(
+                                                        sid,
+                                                        pack.id,
+                                                        out.name,
+                                                        original.name,
+                                                        media.kind,
+                                                        Edit().json(),
+                                                        insertedCount,
+                                                        duration,
+                                                    )
+                                                )
+                                                repo.dao.update(
+                                                    current.pack.copy(
+                                                        version = current.pack.version + 1,
+                                                        tray = trayName,
+                                                    )
+                                                )
+                                            }
+                                            committed = true
+                                            insertedCount++
+                                            totalImported++
+                                        } catch (c: CancellationException) {
+                                            throw c
+                                        } catch (e: Exception) {
+                                            failures += "${stickerFile.name}: ${e.message}"
+                                        } finally {
+                                            if (!committed) {
+                                                out.delete()
+                                                original.delete()
+                                            }
+                                            processedInArchive++
+                                            progress =
+                                                (archiveIdx +
+                                                    processedInArchive.toFloat() / totalStickers) /
+                                                    uris.size
+                                        }
+                                    }
+                                    repo.cleanup(pack.id)
+                                    repo.notifyChange()
+                                }
+                                if (createdPackId != null) {
+                                    // Leave empty packs untouched or remove if every file failed.
+                                    mutate {
+                                        val check = repo.dao.pack(createdPackId!!)
+                                        if (check != null && check.stickers.isEmpty()) {
+                                            repo.removePack(createdPackId!!)
+                                            packsCreated--
+                                            if (firstPackId == createdPackId) firstPackId = null
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (e: Exception) {
+                            failures += "Archive ${archiveIdx + 1}: ${e.message}"
+                        } finally {
+                            tempRoot.deleteRecursively()
+                        }
+                    }
+                    message =
+                        if (totalImported == 0) {
+                            "No stickers could be imported from the selected archive."
+                        } else if (packsCreated == 1) {
+                            "Imported $totalImported sticker${if (totalImported == 1) "" else "s"} into \"$lastPackName\""
+                        } else {
+                            "Imported $totalImported stickers into $packsCreated packs."
+                        }
+                } catch (c: CancellationException) {
+                    message = "Import cancelled. $totalImported completed stickers kept."
+                } finally {
+                    errors = errors + failures
+                    firstPackId?.let { selected = it }
+                    busy = null
+                }
+            }
+    }
+
+    fun exportWastickers(pack: PackContents, destUri: Uri) {
+        if (busy != null) {
+            message = "Finish or cancel the current operation before exporting."
+            return
+        }
+        busy = "Exporting .wastickers"
+        progress = 0.25f
+        work =
+            viewModelScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        WastickersArchive.exportWastickers(
+                            getApplication(),
+                            repo,
+                            pack,
+                            destUri,
+                        )
+                    }
+                    progress = 1f
+                    message = "Exported ${pack.pack.name}.wastickers"
+                } catch (c: CancellationException) {
+                    message = "Export cancelled."
+                } catch (e: Exception) {
+                    message = e.message ?: "Could not export pack"
+                } finally {
+                    busy = null
+                }
+            }
+    }
+
+    fun exportAllWastickers(packs: List<PackContents>, destUri: Uri) {
+        if (busy != null) {
+            message = "Finish or cancel the current operation before exporting."
+            return
+        }
+        busy = "Exporting all packs"
+        progress = 0f
+        work =
+            viewModelScope.launch {
+                try {
+                    val count =
+                        withContext(Dispatchers.IO) {
+                            WastickersArchive.exportAllWastickers(
+                                getApplication(),
+                                repo,
+                                packs,
+                                destUri,
+                            ) { progress = it }
+                        }
+                    progress = 1f
+                    message =
+                        "Exported $count pack${if (count == 1) "" else "s"} to backup .zip! You can save or share it straight to Google Drive."
+                } catch (c: CancellationException) {
+                    message = "Export cancelled."
+                } catch (e: Exception) {
+                    message = e.message ?: "Could not export packs"
+                } finally {
                     busy = null
                 }
             }
@@ -255,7 +507,9 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                             mutate {
                                 val c =
                                     repo.dao.pack(packId) ?: error("Destination pack was deleted")
-                                require(c.stickers.size < 30) { "Pack is full (30 stickers)" }
+                                if (!c.pack.isSystem) {
+                                    require(c.stickers.size < 30) { "Pack is full (30 stickers)" }
+                                }
                                 require(
                                     !item.media.animated ||
                                         item.media.duration <= 10000 ||
@@ -296,7 +550,9 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                                     val current =
                                         repo.dao.pack(packId)
                                             ?: error("Destination pack was deleted")
-                                    require(current.stickers.size < 30) { "Pack is full" }
+                                    if (!current.pack.isSystem) {
+                                        require(current.stickers.size < 30) { "Pack is full" }
+                                    }
                                     repo.dao.insert(
                                         Sticker(
                                             id,

@@ -12,8 +12,8 @@ android {
         applicationId = "com.stickerstudio"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 9
+        versionName = "1.3.0"
         resValue("string", "app_name", "Sticker Studio")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
@@ -23,7 +23,7 @@ android {
         getByName("debug") {
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"
-            resValue("string", "app_name", "Nihil and catz")
+            resValue("string", "app_name", "Sticker Studio")
         }
     }
     buildFeatures { compose = true; buildConfig = true }

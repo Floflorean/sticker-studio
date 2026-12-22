@@ -62,7 +62,9 @@ class StickerProvider : ContentProvider() {
                                         arrayOf<Any>(
                                             pack.id,
                                             pack.name,
-                                            requireNotNull(context).getString(R.string.app_name),
+                                            pack.author.ifBlank {
+                                                requireNotNull(context).getString(R.string.app_name)
+                                            },
                                             pack.tray,
                                             "",
                                             "",

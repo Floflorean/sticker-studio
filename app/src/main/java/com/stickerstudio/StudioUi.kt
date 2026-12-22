@@ -4,6 +4,7 @@ package com.stickerstudio
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -13,6 +14,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -59,12 +62,44 @@ fun StudioApp(model: StudioModel, export: (Pack, String) -> Unit) {
             var destination by model::destination
             var targetChooser by remember { mutableStateOf<Pack?>(null) }
             val context = LocalContext.current
-            val picker =
-                rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+            val mediaPicker =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.PickMultipleVisualMedia(30)
+                ) {
                     if (it.isNotEmpty()) model.receive(it)
                 }
+            val launchMediaPicker = {
+                mediaPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+            }
+            val archivePicker =
+                rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+                    if (it.isNotEmpty()) model.importWastickers(it)
+                }
             val selected = packs.firstOrNull { it.pack.id == model.selected }
+            val exportLauncher =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/octet-stream")
+                ) { uri ->
+                    if (uri != null && selected != null) {
+                        model.exportWastickers(selected, uri)
+                    }
+                }
+            val exportAllLauncher =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/zip")
+                ) { uri ->
+                    if (uri != null) {
+                        model.exportAllWastickers(packs, uri)
+                    }
+                }
             val imports = model.pending.isNotEmpty()
+            LaunchedEffect(packs.size, imports) {
+                if (imports && packs.size == 1 && destination == null) {
+                    destination = packs[0].pack.id
+                }
+            }
             BackHandler(enabled = model.selected != null && !imports && model.editor == null) {
                 model.selected = null
             }
@@ -98,22 +133,16 @@ fun StudioApp(model: StudioModel, export: (Pack, String) -> Unit) {
                                 }
                         },
                         actions = {
-                            if (!imports)
+                            if (!imports) {
                                 IconButton(
-                                    onClick = {
-                                        picker.launch(
-                                            arrayOf(
-                                                "image/png",
-                                                "image/jpeg",
-                                                "image/webp",
-                                                "image/gif",
-                                                "video/mp4",
-                                            )
-                                        )
-                                    }
+                                    onClick = { archivePicker.launch(arrayOf("*/*")) }
                                 ) {
+                                    Icon(Icons.Outlined.FolderZip, "Import .wastickers")
+                                }
+                                IconButton(onClick = launchMediaPicker) {
                                     Icon(Icons.Outlined.FileUpload, "Import media")
                                 }
+                            }
                         },
                     )
                 },
@@ -141,9 +170,21 @@ fun StudioApp(model: StudioModel, export: (Pack, String) -> Unit) {
                             PackScreen(
                                 model,
                                 selected,
+                                packs,
                                 { rename = selected.pack },
                                 { delete = selected.pack },
-                                { picker.launch(arrayOf("image/*", "video/mp4")) },
+                                {
+                                    destination = selected.pack.id
+                                    launchMediaPicker()
+                                },
+                                {
+                                    val safeName =
+                                        selected.pack.name
+                                            .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                                            .trim()
+                                            .ifBlank { "stickers" }
+                                    exportLauncher.launch("$safeName.wastickers")
+                                },
                             ) {
                                 model.action {
                                     val targets =
@@ -174,21 +215,23 @@ fun StudioApp(model: StudioModel, export: (Pack, String) -> Unit) {
                                 packs,
                                 model.repo,
                                 { model.selected = it },
-                                { picker.launch(arrayOf("image/*", "video/mp4")) },
+                                launchMediaPicker,
+                                { archivePicker.launch(arrayOf("*/*")) },
+                                { exportAllLauncher.launch("StickerStudio_AllPacks.zip") },
                             )
                     }
                 }
             }
             if (create)
-                PackNameDialog("New pack", null, onDismiss = { create = false }) { name ->
-                    model.create(name) { p ->
+                PackNameDialog("New pack", null, onDismiss = { create = false }) { name, author ->
+                    model.create(name, author) { p ->
                         if (imports) destination = p.id else model.selected = p.id
                         create = false
                     }
                 }
             rename?.let { p ->
-                PackNameDialog("Rename pack", p, onDismiss = { rename = null }) { name ->
-                    model.action { model.repo.rename(p.id, name) }
+                PackNameDialog("Edit pack", p, onDismiss = { rename = null }) { name, author ->
+                    model.action { model.repo.rename(p.id, name, author) }
                     rename = null
                 }
             }
@@ -308,59 +351,146 @@ private fun PackLibrary(
     repo: Repository,
     open: (String) -> Unit,
     import: () -> Unit,
+    importArchive: () -> Unit,
+    exportAll: () -> Unit,
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(160.dp),
+    val userPacks = packs.filter { !it.pack.isSystem }
+    val unpacked = packs.firstOrNull { it.pack.kind == "unpacked" }
+    val archived = packs.firstOrNull { it.pack.kind == "archived" }
+
+    LazyColumn(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 100.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item {
             Card(
                 colors =
                     CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.primaryContainer
                     ),
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(24.dp),
             ) {
-                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        "MADE BY YOU",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        "Your moments.\nYour stickers.",
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        "Turn photos, GIFs and short videos into a collection worth sharing.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    FilledTonalButton(onClick = import) {
-                        Icon(Icons.Outlined.FileUpload, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Import media")
+                Row(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = import,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    ) {
+                        Icon(Icons.Outlined.FileUpload, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import media", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = importArchive,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    ) {
+                        Icon(Icons.Outlined.FolderZip, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(".wastickers", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    "My packs",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text("${packs.size} collections", style = MaterialTheme.typography.bodySmall)
+        if (unpacked != null || archived != null) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    unpacked?.let { u ->
+                        OutlinedCard(
+                            onClick = { open(u.pack.id) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(18.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Inbox,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Unpacked",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        "${u.stickers.size} sticker${if (u.stickers.size == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    archived?.let { a ->
+                        OutlinedCard(
+                            onClick = { open(a.pack.id) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(18.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Archive,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Archived",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        "${a.stickers.size} sticker${if (a.stickers.size == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        if (packs.isEmpty())
-            item(span = { GridItemSpan(maxLineSpan) }) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        "My packs",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text("${userPacks.size} collections", style = MaterialTheme.typography.bodySmall)
+                }
+                if (packs.any { it.stickers.isNotEmpty() }) {
+                    TextButton(onClick = exportAll) {
+                        Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Export all")
+                    }
+                }
+            }
+        }
+        if (userPacks.isEmpty())
+            item {
                 Column(
                     Modifier.fillMaxWidth().padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -379,60 +509,81 @@ private fun PackLibrary(
                     )
                 }
             }
-        items(packs, key = { it.pack.id }) { c ->
+        items(userPacks, key = { it.pack.id }) { c ->
             Card(
                 onClick = { open(c.pack.id) },
-                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
                 colors =
                     CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer
                     ),
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth().height(96.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.size(64.dp),
                     ) {
-                        if (c.stickers.isEmpty())
-                            Icon(
-                                Icons.Outlined.AutoAwesome,
-                                null,
-                                Modifier.size(48.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        else
-                            c.stickers.take(2).forEach {
-                                AsyncImage(
-                                    repo.file(it),
-                                    "Sticker preview",
-                                    Modifier.weight(1f).aspectRatio(1f),
+                        Box(Modifier.fillMaxSize().checker(), contentAlignment = Alignment.Center) {
+                            if (c.stickers.isEmpty())
+                                Icon(
+                                    Icons.Outlined.AutoAwesome,
+                                    null,
+                                    Modifier.size(30.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
                                 )
-                            }
+                            else
+                                AsyncImage(
+                                    if (c.pack.tray.isNotBlank())
+                                        File(repo.folder(c.pack.id), c.pack.tray)
+                                    else repo.file(c.stickers.first()),
+                                    "Pack preview",
+                                    Modifier.fillMaxSize().padding(4.dp),
+                                )
+                        }
                     }
-                    Text(
-                        c.pack.name,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "${c.stickers.size}/30 stickers",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Text(
-                        if (c.stickers.size >= 3) "Ready to share"
-                        else "Draft · ${3-c.stickers.size} more needed",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            c.pack.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            buildString {
+                                append("${c.stickers.size}/30 stickers")
+                                if (c.pack.author.isNotBlank()) append(" · ${c.pack.author}")
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (c.stickers.size >= 3) "Ready to share"
+                            else "Draft · ${3 - c.stickers.size} more needed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item {
             Text(
                 "Offline by design. Your originals and edits stay on this phone.",
-                Modifier.padding(vertical = 16.dp),
+                Modifier.padding(vertical = 12.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -444,91 +595,265 @@ private fun PackLibrary(
 private fun PackScreen(
     model: StudioModel,
     c: PackContents,
+    allPacks: List<PackContents>,
     rename: () -> Unit,
     delete: () -> Unit,
     import: () -> Unit,
+    exportArchive: () -> Unit,
     export: () -> Unit,
 ) {
     var focus by remember { mutableStateOf<Sticker?>(null) }
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(105.dp),
-        contentPadding = PaddingValues(20.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+    var selecting by remember(c.pack.id) { mutableStateOf(false) }
+    var selectedIds by remember(c.pack.id) { mutableStateOf(setOf<String>()) }
+    var moveTargets by remember { mutableStateOf<List<Sticker>?>(null) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+    val isSystem = c.pack.isSystem
+    val isArchivedFolder = c.pack.kind == "archived"
+    val otherPacks = allPacks.filter { it.pack.id != c.pack.id }
+    val activeSelected = c.stickers.filter { it.id in selectedIds }
+
+    Column(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(105.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AsyncImage(
-                            File(model.repo.folder(c.pack.id), c.pack.tray),
-                            "Pack icon",
-                            Modifier.size(72.dp).padding(8.dp),
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            if (c.pack.tray.isNotBlank()) {
+                                AsyncImage(
+                                    File(model.repo.folder(c.pack.id), c.pack.tray),
+                                    "Pack icon",
+                                    Modifier.size(72.dp).padding(8.dp),
+                                )
+                            } else {
+                                Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        when (c.pack.kind) {
+                                            "unpacked" -> Icons.Outlined.Inbox
+                                            "archived" -> Icons.Outlined.Archive
+                                            else -> Icons.Outlined.Collections
+                                        },
+                                        null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (isSystem)
+                                    "${c.stickers.size} sticker${if (c.stickers.size == 1) "" else "s"}"
+                                else "${c.stickers.size} of 30 stickers",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                when {
+                                    c.pack.kind == "unpacked" -> "Inbox · no 30-sticker limit"
+                                    c.pack.kind == "archived" -> "Archived · hidden from WhatsApp"
+                                    c.pack.author.isNotBlank() -> "By ${c.pack.author}"
+                                    c.pack.exposed -> "Visible to WhatsApp"
+                                    else -> "Saved on this phone"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = exportArchive,
+                            enabled = c.stickers.isNotEmpty(),
+                        ) {
+                            Icon(Icons.Outlined.Download, "Export .wastickers")
+                        }
+                        if (!isSystem) {
+                            IconButton(onClick = rename) { Icon(Icons.Outlined.Edit, "Edit pack") }
+                            IconButton(onClick = delete) { Icon(Icons.Outlined.Delete, "Delete pack") }
+                        }
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "${c.stickers.size} of 30 stickers",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            if (c.pack.exposed) "Visible to WhatsApp" else "Saved on this phone",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                    if (!isSystem) {
+                        val missing = Limits.issues(c.stickers.size, c.pack.tray.isNotBlank())
+                        if (missing.isNotEmpty())
+                            Text(
+                                missing.joinToString("\n"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        Button(
+                            onClick = export,
+                            enabled = missing.isEmpty(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.ChatBubbleOutline, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Add to WhatsApp")
+                        }
+                        if (c.pack.exposed)
+                            TextButton(onClick = { model.action { model.repo.hide(c.pack.id) } }) {
+                                Text("Hide from WhatsApp")
+                            }
                     }
-                    IconButton(onClick = rename) { Icon(Icons.Outlined.Edit, "Rename pack") }
-                    IconButton(onClick = delete) { Icon(Icons.Outlined.Delete, "Delete pack") }
-                }
-                val missing = Limits.issues(c.stickers.size, c.pack.tray.isNotBlank())
-                if (missing.isNotEmpty())
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = import,
+                            enabled = isSystem || c.stickers.size < 30,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.Add, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import stickers", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                selecting = !selecting
+                                selectedIds = emptySet()
+                            },
+                            enabled = c.stickers.isNotEmpty(),
+                        ) {
+                            Text(if (selecting) "Done" else "Select")
+                        }
+                    }
                     Text(
-                        missing.joinToString("\n"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
+                        if (selecting) "Tap stickers to select them, then move, archive, or remove."
+                        else "Tap a sticker to edit, move to a pack, or archive.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 4.dp),
                     )
-                Button(
-                    onClick = export,
-                    enabled = missing.isEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Outlined.ChatBubbleOutline, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Add to WhatsApp")
                 }
-                if (c.pack.exposed)
-                    TextButton(onClick = { model.action { model.repo.hide(c.pack.id) } }) {
-                        Text("Hide from WhatsApp")
+            }
+            items(c.stickers, key = { it.id }) { s ->
+                val isSelected = s.id in selectedIds
+                Card(
+                    onClick = {
+                        if (selecting) {
+                            selectedIds =
+                                if (isSelected) selectedIds - s.id else selectedIds + s.id
+                        } else {
+                            focus = s
+                        }
+                    },
+                    shape = RoundedCornerShape(20.dp),
+                    border =
+                        if (selecting && isSelected)
+                            BorderStroke(3.dp, MaterialTheme.colorScheme.primary)
+                        else null,
+                ) {
+                    Box(Modifier.aspectRatio(1f).checker()) {
+                        AsyncImage(
+                            model.repo.file(s),
+                            "Sticker ${s.position+1}",
+                            Modifier.fillMaxSize().padding(8.dp),
+                        )
+                        if (s.duration > 0) {
+                            Surface(
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.8f),
+                            ) {
+                                Text(
+                                    "GIF",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (selecting && isSelected) {
+                            Surface(
+                                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Check,
+                                    "Selected",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp).padding(2.dp),
+                                )
+                            }
+                        }
                     }
-                OutlinedButton(
-                    onClick = import,
-                    enabled = c.stickers.size < 30,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Outlined.Add, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Import stickers")
                 }
-                Text(
-                    "Tap a sticker to edit, reorder or choose it as the pack icon.",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                )
             }
         }
-        items(c.stickers, key = { it.id }) { s ->
-            Card(onClick = { focus = s }, shape = RoundedCornerShape(20.dp)) {
-                Box(Modifier.aspectRatio(1f).checker()) {
-                    AsyncImage(
-                        model.repo.file(s),
-                        "Sticker ${s.position+1}",
-                        Modifier.fillMaxSize().padding(8.dp),
-                    )
+        if (selecting) {
+            Surface(tonalElevation = 3.dp, shadowElevation = 4.dp) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = {
+                            selecting = false
+                            selectedIds = emptySet()
+                        }
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = { moveTargets = activeSelected },
+                        enabled = activeSelected.isNotEmpty() && otherPacks.isNotEmpty(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            "Move (${activeSelected.size})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val toArchive = activeSelected
+                            selecting = false
+                            selectedIds = emptySet()
+                            model.action {
+                                val destId =
+                                    if (isArchivedFolder) model.repo.unpackedId()
+                                    else model.repo.archivedId()
+                                val count = model.repo.moveToPack(toArchive, destId)
+                                withContext(Dispatchers.Main) {
+                                    model.message =
+                                        if (isArchivedFolder)
+                                            "Moved $count sticker${if (count == 1) "" else "s"} back to Unpacked."
+                                        else
+                                            "Archived $count sticker${if (count == 1) "" else "s"}."
+                                }
+                            }
+                        },
+                        enabled = activeSelected.isNotEmpty(),
+                    ) {
+                        Icon(
+                            if (isArchivedFolder) Icons.Outlined.Unarchive
+                            else Icons.Outlined.Archive,
+                            if (isArchivedFolder) "Unarchive selected" else "Archive selected",
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { confirmBulkDelete = true },
+                        enabled = activeSelected.isNotEmpty(),
+                    ) {
+                        Text(
+                            "Remove (${activeSelected.size})",
+                            color =
+                                if (activeSelected.isNotEmpty()) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -564,11 +889,40 @@ private fun PackScreen(
                     }
                     TextButton(
                         onClick = {
-                            model.action { model.repo.chooseTray(s) }
                             focus = null
+                            moveTargets = listOf(s)
+                        },
+                        enabled = otherPacks.isNotEmpty(),
+                    ) {
+                        Text("Move to another pack")
+                    }
+                    TextButton(
+                        onClick = {
+                            focus = null
+                            model.action {
+                                val destId =
+                                    if (isArchivedFolder) model.repo.unpackedId()
+                                    else model.repo.archivedId()
+                                model.repo.moveToPack(listOf(s), destId)
+                                withContext(Dispatchers.Main) {
+                                    model.message =
+                                        if (isArchivedFolder) "Moved sticker back to Unpacked."
+                                        else "Sticker archived."
+                                }
+                            }
                         }
                     ) {
-                        Text("Use as pack icon")
+                        Text(if (isArchivedFolder) "Unarchive to Unpacked" else "Archive sticker")
+                    }
+                    if (!isSystem) {
+                        TextButton(
+                            onClick = {
+                                model.action { model.repo.chooseTray(s) }
+                                focus = null
+                            }
+                        ) {
+                            Text("Use as pack icon")
+                        }
                     }
                     TextButton(
                         onClick = {
@@ -593,6 +947,104 @@ private fun PackScreen(
             dismissButton = { TextButton(onClick = { focus = null }) { Text("Close") } },
         )
     }
+    moveTargets?.let { list ->
+        AlertDialog(
+            onDismissRequest = { moveTargets = null },
+            title = {
+                Text(
+                    "Move ${list.size} sticker${if (list.size == 1) "" else "s"} to"
+                )
+            },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    otherPacks.forEach { dest ->
+                        val isSysDest = dest.pack.isSystem
+                        val left = (30 - dest.stickers.size).coerceAtLeast(0)
+                        val fits = isSysDest || list.size <= left
+                        OutlinedCard(
+                            onClick = {
+                                if (fits) {
+                                    moveTargets = null
+                                    selecting = false
+                                    selectedIds = emptySet()
+                                    model.action {
+                                        val moved = model.repo.moveToPack(list, dest.pack.id)
+                                        withContext(Dispatchers.Main) {
+                                            model.message =
+                                                "Moved $moved sticker${if (moved == 1) "" else "s"} to \"${dest.pack.name}\""
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = fits,
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        dest.pack.name,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (isSysDest) "${dest.stickers.size} stickers · unlimited"
+                                        else "${dest.stickers.size}/30 · $left left",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color =
+                                            if (fits) MaterialTheme.colorScheme.onSurfaceVariant
+                                            else MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                if (fits) Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { moveTargets = null }) { Text("Cancel") } },
+        )
+    }
+    if (confirmBulkDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = {
+                Text(
+                    "Remove ${activeSelected.size} sticker${if (activeSelected.size == 1) "" else "s"}?"
+                )
+            },
+            text = { Text("This deletes the selected stickers and their originals from this pack.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toRemove = activeSelected
+                        confirmBulkDelete = false
+                        selecting = false
+                        selectedIds = emptySet()
+                        model.action {
+                            toRemove.forEach { model.repo.remove(it) }
+                            withContext(Dispatchers.Main) {
+                                model.message =
+                                    "Removed ${toRemove.size} sticker${if (toRemove.size == 1) "" else "s"}."
+                            }
+                        }
+                    }
+                ) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBulkDelete = false }) { Text("Keep") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -604,102 +1056,144 @@ private fun ImportScreen(
     create: () -> Unit,
 ) {
     val chosen = packs.firstOrNull { it.pack.id == destination }
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("import-list"),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Text(
-                "${model.pending.size} files ready to preview",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                "Add photos, GIFs and videos to the same pack. Edit clips longer than 10 seconds before saving.",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-        items(model.pending.size, key = { model.pending[it].media.file.path }) { index ->
-            val item = model.pending[index]
-            Card {
-                Row(
-                    Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    MediaThumbnail(item.media, Modifier.size(64.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            item.media.name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            if (item.media.animated)
-                                "Animated · ${"%.1f".format(item.media.duration/1000f)}s"
-                            else "Static image",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        Text(
-                            "${item.media.width} × ${item.media.height}",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    IconButton(onClick = { model.editIncoming(index) }) {
-                        Icon(Icons.Outlined.Tune, "Edit ${item.media.name}")
-                    }
-                    IconButton(onClick = { model.drop(index) }) {
-                        Icon(Icons.Outlined.Close, "Remove ${item.media.name}")
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().testTag("import-list"),
+            contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Text(
+                    "${model.pending.size} file${if (model.pending.size == 1) "" else "s"} ready to preview",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "Tap any item to crop or edit. Add photos, GIFs and videos to the same pack.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            items(model.pending.size, key = { model.pending[it].media.file.path }) { index ->
+                val item = model.pending[index]
+                Card(onClick = { model.editIncoming(index) }) {
+                    Row(
+                        Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        MediaThumbnail(item.media, Modifier.size(64.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                item.media.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                if (item.media.animated)
+                                    "Animated · ${"%.1f".format(item.media.duration/1000f)}s"
+                                else "Static image",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${item.media.width} × ${item.media.height}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                                if (item.reviewed) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                    ) {
+                                        Text(
+                                            "Edited",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier =
+                                                Modifier.padding(
+                                                    horizontal = 6.dp,
+                                                    vertical = 1.dp,
+                                                ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        IconButton(onClick = { model.editIncoming(index) }) {
+                            Icon(Icons.Outlined.Tune, "Edit ${item.media.name}")
+                        }
+                        IconButton(onClick = { model.drop(index) }) {
+                            Icon(Icons.Outlined.Close, "Remove ${item.media.name}")
+                        }
                     }
                 }
             }
-        }
-        item {
-            Text(
-                "Save to a pack",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        items(packs, key = { it.pack.id }) { c ->
-            OutlinedCard(onClick = { select(c.pack.id) }) {
-                Row(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(
-                        selected = destination == c.pack.id,
-                        onClick = { select(c.pack.id) },
-                    )
-                    Column {
-                        Text(c.pack.name, fontWeight = FontWeight.Medium)
-                        Text(
-                            "${c.stickers.size}/30 stickers",
-                            style = MaterialTheme.typography.labelMedium,
+            item {
+                Text(
+                    "Save to a pack",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            val orderedPacks =
+                packs.sortedBy {
+                    when (it.pack.kind) {
+                        "unpacked" -> 0
+                        "pack" -> 1
+                        else -> 2
+                    }
+                }
+            items(orderedPacks, key = { it.pack.id }) { c ->
+                val isSysDest = c.pack.isSystem
+                val left = (30 - c.stickers.size).coerceAtLeast(0)
+                OutlinedCard(onClick = { select(c.pack.id) }) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = destination == c.pack.id,
+                            onClick = { select(c.pack.id) },
                         )
+                        Column {
+                            Text(c.pack.name, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (isSysDest)
+                                    "${c.stickers.size} stickers · no limit"
+                                else "${c.stickers.size}/30 · $left left",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
                     }
                 }
             }
-        }
-        item {
-            OutlinedButton(onClick = create, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.Add, null)
-                Text("Create a new pack")
+            item {
+                OutlinedButton(onClick = create, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.Add, null)
+                    Text("Create a new pack")
+                }
             }
         }
-        item {
-            Button(
-                onClick = { destination?.let { model.saveImports(it) } },
-                enabled = chosen != null && chosen.stickers.size < 30,
-                modifier = Modifier.fillMaxWidth(),
+        Surface(tonalElevation = 3.dp, shadowElevation = 4.dp) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Save stickers")
-            }
-            TextButton(onClick = { model.discard() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Discard imports")
+                TextButton(onClick = { model.discard() }) {
+                    Text("Discard")
+                }
+                Button(
+                    onClick = { destination?.let { model.saveImports(it) } },
+                    enabled = chosen != null && (chosen.pack.isSystem || chosen.stickers.size < 30),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Save ${model.pending.size} sticker${if (model.pending.size == 1) "" else "s"}")
+                }
             }
         }
     }
@@ -734,18 +1228,26 @@ private fun PackNameDialog(
     title: String,
     pack: Pack?,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
+    onSave: (String, String) -> Unit,
 ) {
     var name by remember { mutableStateOf(pack?.name ?: "") }
+    var author by remember { mutableStateOf(pack?.author ?: "") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { if (it.length <= 128) name = it },
                     label = { Text("Pack name") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = author,
+                    onValueChange = { if (it.length <= 128) author = it },
+                    label = { Text("Author / publisher") },
+                    placeholder = { Text("Sticker Studio") },
                     singleLine = true,
                 )
                 if (pack == null) {
@@ -757,7 +1259,7 @@ private fun PackNameDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(name) }, enabled = name.isNotBlank()) {
+            TextButton(onClick = { onSave(name, author) }, enabled = name.isNotBlank()) {
                 Text("Save pack")
             }
         },

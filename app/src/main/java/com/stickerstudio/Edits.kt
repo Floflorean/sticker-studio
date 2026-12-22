@@ -23,6 +23,7 @@ data class Edit(
     val outline: Float = 8f,
     val start: Int = 0,
     val end: Int = 10000,
+    val textColor: Int = Color.WHITE,
 ) {
     fun json(): String =
         JSONObject()
@@ -39,6 +40,7 @@ data class Edit(
                 put("outline", outline)
                 put("start", start)
                 put("end", end)
+                put("textColor", textColor)
                 put(
                     "strokes",
                     JSONArray().apply {
@@ -99,9 +101,151 @@ data class Edit(
                         o.optDouble("outline", 8.0).toFloat(),
                         o.optInt("start"),
                         o.optInt("end", 10000),
+                        o.optInt("textColor", Color.WHITE),
                     )
                 }
                 .getOrDefault(Edit())
+    }
+}
+
+object AlphaDilation {
+    /** Baseline reference algorithm (kept internal for bit-exact benchmark & test comparison). */
+    internal fun dilateBaseline(
+        alphaValues: IntArray,
+        size: Int,
+        radius: Int,
+        checkpoint: () -> Unit = {},
+    ): IntArray {
+        val dilated = IntArray(size * size)
+        val deque = IntArray(size)
+        for (dy in -radius..radius) {
+            checkpoint()
+            val reach = sqrt((radius * radius - dy * dy).toDouble()).toInt()
+            for (y in 0 until size) {
+                val sy = y + dy
+                if (sy !in 0 until size) continue
+                var head = 0
+                var tail = 0
+                var next = 0
+                val rowOff = sy * size
+                val dstOff = y * size
+                for (x in 0 until size) {
+                    while (next <= min(size - 1, x + reach)) {
+                        while (tail > head && alphaValues[rowOff + deque[tail - 1]] <= alphaValues[rowOff + next])
+                            tail--
+                        deque[tail++] = next++
+                    }
+                    while (tail > head && deque[head] < x - reach) head++
+                    val at = dstOff + x
+                    val v = alphaValues[rowOff + deque[head]]
+                    if (v > dilated[at]) dilated[at] = v
+                }
+            }
+        }
+        return dilated
+    }
+
+    /**
+     * Optimized exact circular dilation:
+     * - Precomputes per-row max alpha so empty transparent rows are skipped completely.
+     * - Caches horizontal max-filtered source rows by (sy, reach) instead of recomputing
+     *   the sliding-window deque once per (y, dy) pair (up to 2x fewer deque passes).
+     * - Bit-exact identical output to [dilateBaseline].
+     */
+    fun dilate(
+        alphaValues: IntArray,
+        size: Int,
+        radius: Int,
+        checkpoint: () -> Unit = {},
+    ): IntArray {
+        val dilated = IntArray(size * size)
+        if (radius <= 0) {
+            System.arraycopy(alphaValues, 0, dilated, 0, dilated.size)
+            return dilated
+        }
+        val rowHasInk = BooleanArray(size)
+        var anyInk = false
+        for (sy in 0 until size) {
+            val rowOff = sy * size
+            var has = false
+            for (x in 0 until size) {
+                if (alphaValues[rowOff + x] != 0) {
+                    has = true
+                    break
+                }
+            }
+            if (has) {
+                rowHasInk[sy] = true
+                anyInk = true
+            }
+        }
+        if (!anyInk) return dilated
+
+        // Precompute reach per |dy| (0..radius) and group rows by reach.
+        val reachTable = IntArray(radius + 1) { absDy ->
+            sqrt((radius * radius - absDy * absDy).toDouble()).toInt()
+        }
+        val deque = IntArray(size)
+        val filteredRow = IntArray(size)
+
+        // Outer loop over source rows with ink: compute horizontal max once per (sy, reach).
+        for (sy in 0 until size) {
+            if (!rowHasInk[sy]) continue
+            checkpoint()
+            val rowOff = sy * size
+            var lastReach = -1
+            var lastStart = 0
+            var lastEnd = 0
+            for (absDy in 0..radius) {
+                val reach = reachTable[absDy]
+                if (reach != lastReach) {
+                    lastReach = reach
+                    var head = 0
+                    var tail = 0
+                    var next = 0
+                    var minX = size
+                    var maxX = -1
+                    for (x in 0 until size) {
+                        val right = min(size - 1, x + reach)
+                        while (next <= right) {
+                            val nv = alphaValues[rowOff + next]
+                            while (tail > head && alphaValues[rowOff + deque[tail - 1]] <= nv) tail--
+                            deque[tail++] = next++
+                        }
+                        val left = x - reach
+                        while (tail > head && deque[head] < left) head++
+                        val v = alphaValues[rowOff + deque[head]]
+                        filteredRow[x] = v
+                        if (v != 0) {
+                            if (x < minX) minX = x
+                            maxX = x
+                        }
+                    }
+                    lastStart = minX
+                    lastEnd = maxX
+                }
+                if (lastStart > lastEnd) continue
+                val y1 = sy - absDy
+                if (y1 >= 0) {
+                    val dstOff = y1 * size
+                    for (x in lastStart..lastEnd) {
+                        val v = filteredRow[x]
+                        if (v > dilated[dstOff + x]) dilated[dstOff + x] = v
+                    }
+                }
+                if (absDy != 0) {
+                    val y2 = sy + absDy
+                    if (y2 < size) {
+                        val dstOff = y2 * size
+                        for (x in lastStart..lastEnd) {
+                            val v = filteredRow[x]
+                            if (v > dilated[dstOff + x]) dilated[dstOff + x] = v
+                        }
+                    }
+                }
+            }
+        }
+        return dilated
     }
 }
 
@@ -112,16 +256,19 @@ object Renderer {
         still: Boolean = true,
         checkpoint: () -> Unit = {},
     ): Bitmap {
+        val turns = ((edit.turns % 4) + 4) % 4
         val rotated =
-            Bitmap.createBitmap(
-                source,
-                0,
-                0,
-                source.width,
-                source.height,
-                Matrix().apply { postRotate((edit.turns % 4) * 90f) },
-                true,
-            )
+            if (turns == 0) source
+            else
+                Bitmap.createBitmap(
+                    source,
+                    0,
+                    0,
+                    source.width,
+                    source.height,
+                    Matrix().apply { postRotate(turns * 90f) },
+                    true,
+                )
         val l = (edit.left.coerceIn(0f, .95f) * rotated.width).toInt()
         val t = (edit.top.coerceIn(0f, .95f) * rotated.height).toInt()
         val r =
@@ -190,32 +337,7 @@ object Renderer {
             clean.getPixels(pixels, 0, 512, 0, 0, 512, 512)
             val alphaValues = IntArray(pixels.size) { pixels[it] ushr 24 }
             val radius = edit.outline.toInt().coerceIn(0, 20)
-            val dilated = IntArray(pixels.size)
-            val deque = IntArray(512)
-            for (dy in -radius..radius) {
-                checkpoint()
-                val reach = sqrt((radius * radius - dy * dy).toDouble()).toInt()
-                for (y in 0 until 512) {
-                    val sy = y + dy
-                    if (sy !in 0 until 512) continue
-                    var head = 0
-                    var tail = 0
-                    var next = 0
-                    for (x in 0 until 512) {
-                        while (next <= min(511, x + reach)) {
-                            while (
-                                tail > head &&
-                                    alphaValues[sy * 512 + deque[tail - 1]] <=
-                                        alphaValues[sy * 512 + next]
-                            ) tail--
-                            deque[tail++] = next++
-                        }
-                        while (tail > head && deque[head] < x - reach) head++
-                        val at = y * 512 + x
-                        dilated[at] = max(dilated[at], alphaValues[sy * 512 + deque[head]])
-                    }
-                }
-            }
+            val dilated = AlphaDilation.dilate(alphaValues, 512, radius, checkpoint)
             for (i in pixels.indices) pixels[i] = (dilated[i] shl 24) or 0x00ffffff
             val alpha = Bitmap.createBitmap(pixels, 512, 512, Bitmap.Config.ARGB_8888)
             canvas.drawBitmap(alpha, 0f, 0f, null)
@@ -224,12 +346,13 @@ object Renderer {
         canvas.drawBitmap(clean, 0f, 0f, null)
         clean.recycle()
         if (edit.text.isNotBlank()) {
+            val outlineColor = if (edit.textColor == Color.BLACK) Color.WHITE else Color.BLACK
             val p =
                 Paint(3).apply {
                     textSize = edit.textSize
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                     textAlign = Paint.Align.CENTER
-                    color = Color.BLACK
+                    color = outlineColor
                     style = Paint.Style.STROKE
                     strokeWidth = 6f
                 }
@@ -237,10 +360,10 @@ object Renderer {
             lines.forEachIndexed { index, line ->
                 val y = edit.textY * 512 + index * edit.textSize * 1.1f
                 p.style = Paint.Style.STROKE
-                p.color = Color.BLACK
+                p.color = outlineColor
                 canvas.drawText(line, edit.textX * 512, y, p)
                 p.style = Paint.Style.FILL
-                p.color = Color.WHITE
+                p.color = edit.textColor
                 canvas.drawText(line, edit.textX * 512, y, p)
             }
         }

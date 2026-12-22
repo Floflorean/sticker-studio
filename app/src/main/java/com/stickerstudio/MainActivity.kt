@@ -59,11 +59,20 @@ class MainActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     private fun receive(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE)
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_VIEW) {
+            val uri = intent.data
+            if (uri != null && (uri.scheme == "content" || uri.scheme == "file")) {
+                model.receive(listOf(uri))
+            }
+            intent.action = null
+            return
+        }
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE)
             return
         val uris =
             buildList {
-                    if (intent.action == Intent.ACTION_SEND_MULTIPLE)
+                    if (action == Intent.ACTION_SEND_MULTIPLE)
                         addAll(
                             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
                         )
@@ -76,7 +85,7 @@ class MainActivity : ComponentActivity() {
                 .filter { it.scheme == "content" || it.scheme == "file" }
         if (uris.isEmpty())
             model.message =
-                "No readable media was shared. Share actual image or MP4 files; pack links and codes are not supported."
+                "No readable media was shared. Share actual image, MP4 or .wastickers files; pack links and codes are not supported."
         else model.receive(uris)
         intent.action = null
     }
