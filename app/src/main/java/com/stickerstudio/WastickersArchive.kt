@@ -24,6 +24,7 @@ data class ExtractedPack(
 object WastickersArchive {
     private const val MAX_ENTRIES = 200
     private const val MAX_ENTRY_BYTES = 20L * 1024 * 1024
+    private const val MAX_TOTAL_BYTES = 150L * 1024 * 1024
     private val IMAGE_EXTENSIONS = setOf("webp", "png", "jpg", "jpeg", "gif")
     private val TRAY_EXTENSIONS = setOf("png", "webp", "jpg", "jpeg")
     private val TRAY_STEMS = setOf("tray", "tray_icon", "icon")
@@ -131,6 +132,7 @@ object WastickersArchive {
         var authorFromTxt: String? = null
         var contentsJsonRaw: String? = null
         var entryCount = 0
+        var totalExtractedBytes = 0L
 
         ZipInputStream(inputStream).use { zip ->
             while (true) {
@@ -139,7 +141,7 @@ object WastickersArchive {
                 try {
                     if (entry.isDirectory) continue
                     val rawNormalized = entry.name.replace('\\', '/')
-                    if (rawNormalized.split('/').any { it == ".." }) {
+                    if (rawNormalized.contains('\u0000') || rawNormalized.split('/').any { it == ".." }) {
                         warnings += "Skipped unsafe path: ${entry.name}"
                         continue
                     }
@@ -173,7 +175,8 @@ object WastickersArchive {
                             val n = zip.read(buffer)
                             if (n < 0) break
                             total += n
-                            if (total > MAX_ENTRY_BYTES) {
+                            totalExtractedBytes += n
+                            if (total > MAX_ENTRY_BYTES || totalExtractedBytes > MAX_TOTAL_BYTES) {
                                 tooBig = true
                                 break
                             }
@@ -182,6 +185,10 @@ object WastickersArchive {
                     }
                     if (tooBig || total == 0L) {
                         outFile.delete()
+                        if (totalExtractedBytes > MAX_TOTAL_BYTES) {
+                            warnings += "Archive exceeded 150 MB uncompressed limit; remaining files skipped."
+                            break
+                        }
                         if (tooBig) warnings += "Skipped $baseName (exceeds 20 MB)."
                         continue
                     }

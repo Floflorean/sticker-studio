@@ -1,56 +1,73 @@
+<div align="center">
+
 # Sticker Studio
 
-A native, offline Android 10+ app for making personal static and animated WhatsApp sticker packs. Kotlin, Jetpack Compose Material 3, Room, Android media decoders, Glide's bundled GIF decoder and a JNI wrapper around Google's libwebp 1.6.0.
+**A fast, offline WhatsApp sticker maker with interactive cropping, animated GIF/MP4 support, and `.wastickers` import/export.**
+
+[![Download APK](https://img.shields.io/badge/Download-Sticker--Studio.apk-10B981?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Floflorean/sticker-studio/releases/download/latest/Sticker-Studio.apk)
+
+[![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Floflorean/sticker-studio/releases/latest)
+[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://developer.android.com/compose)
+[![Offline](https://img.shields.io/badge/Network-No%20Internet%20Permission-0F1215?style=flat-square)](#privacy--permissions)
+
+*Or browse [all releases](https://github.com/Floflorean/sticker-studio/releases).*
+
+<br />
+
+<p align="center">
+  <img src="screenshots/home-dark.png" alt="Sticker Studio AMOLED Dark Home" width="250" />
+  &nbsp;&nbsp;
+  <img src="screenshots/pack-dark.png" alt="Sticker Studio Pack Grid" width="250" />
+  &nbsp;&nbsp;
+  <img src="screenshots/home-light.png" alt="Sticker Studio Light Theme" width="250" />
+</p>
+
+</div>
+
+---
+
+## Why Sticker Studio?
+
+Most sticker maker apps on Android bury simple cropping and animated stickers behind ads, trackers, and subscriptions. Sticker Studio runs 100% locally on your device using Google's bundled `libwebp` 1.6.0 encoder, with zero accounts, zero analytics, and zero network permissions.
+
+## Features
+
+- **Borderless AMOLED & Light themes**: Pure-black AMOLED mode (`#000000`) and clean Light mode (`#F5F5F7`) with an animated sky toggle and single-mount GPU radial reveal. Stickers sit cleanly on tonal surfaces without noisy white checkerboard borders.
+- **Interactive on-canvas cropper**: Drag corners, edges, or pan the crop box directly on a fixed top canvas (never fights scrolling). Supports **Free** and pixel-locked **1:1 Square** modes plus **Rotate 90°**.
+- **Static & animated stickers**: Import photos, GIFs, WebPs, and short MP4 videos from Android's native Photo Picker (`PickMultipleVisualMedia`). Compatible 512×512 WebP files are preserved byte-for-byte without re-encoding.
+- **Photo & animation tools**: Manual erase/restore brush, draggable text with color swatches and auto-contrasting stroke, fast circular white outline (up to 4× faster than naive dilation), loop trimming with `3s` / `5s` / `10s` / `Full` presets, and grouped undo/redo.
+- **`.wastickers` import & export**: Open `.wastickers` or `.zip` packs straight from your file manager, Share sheet, or the in-app picker (including archives with leading-`/` entries on Android 14+). Auto-splits packs over 30 stickers, reads `title.txt` / `author.txt` / `contents.json`, and exports single packs or an **Export all** backup `.zip` straight to Google Drive or Downloads.
+- **Organize effortlessly**: Unlimited **Unpacked** inbox and **Archived** folder (never pushed to WhatsApp), single-sticker or multi-select **Move between packs**, **Archive / Unarchive**, and custom **Author / publisher** metadata.
+- **120Hz R8 release build**: Minified with R8 full mode, debounced off-main-thread editor persistence, zero-copy 0° rotations, and fast native `libwebp` pixel conversion.
 
 ## Install
 
-### Nihil and catz test version
+1. Download the latest [**Sticker-Studio.apk**](https://github.com/Floflorean/sticker-studio/releases/download/latest/Sticker-Studio.apk).
+2. Open the `.apk` on your Android phone (Android 10 / API 29 or newer).
+3. Allow installing from your browser or file manager if prompted.
 
-Install `deliverables/Nihil-and-catz.apk` on an Android 10+ phone. The launcher name, home screen title and sticker publisher are **Nihil and catz**. This debug-signed test build uses app ID `com.stickerstudio.test` and version `1.0.3-test`, so it can be installed alongside the original Sticker Studio with its own separate sticker collection. It also updates the earlier Nihil and catz test build while keeping its collection. Build it with `./scripts/build.ps1`. The release app keeps its original name and app ID.
+> **Note on existing test builds:** Release builds use package ID `com.stickerstudio` (debug builds use `com.stickerstudio.test`). If you're moving from an older debug build, use **Export all** first and re-import the backup `.zip` / `.wastickers` packs into v2.0.0.
 
-Version 1.0.3 optimizes the native animation codec, reuses frame buffers, skips a small compression step for grossly oversized outputs, and decodes video at the requested retry frame rate. The difficult one-second GIF benchmark dropped from about 17.2 seconds to 1.8 seconds on the Android 10 emulator. Compatible WebP imports remain byte-preserved. See `docs/ANIMATION-IMPORT-FIX.md` for measurements and validation.
+## Privacy & Permissions
 
-### Original version
+- **Zero network access**: `android.permission.INTERNET` is not declared anywhere in `AndroidManifest.xml`. Everything is decoded, edited, and encoded offline on your phone.
+- **System pickers only**: Media selection uses Android's built-in Photo Picker, and `.wastickers` import/export uses the Storage Access Framework.
+- **Read-only WhatsApp provider**: Exposes only packs you explicitly add via WhatsApp's `com.whatsapp.sticker.READ` permission with canonical-path checks.
+- **Safe `.wastickers` extraction**: Rejects `..` path traversal, null bytes, oversized entries (>20 MB), and archives exceeding 150 MB uncompressed.
 
-Open `deliverables/Sticker-Studio.apk` on an Android phone and allow installation from the app used to open it. This is a debug-signed personal-install build. Keep the app installed so WhatsApp can read its sticker assets. There is no account, network permission, analytics, advertising or server.
+## Build from Source
 
-## Use
+Requires **JDK 17**, Android SDK 35, NDK `27.0.12077973`, and CMake `3.22.1`:
 
-1. Create a pack in **My packs** by entering its name. No sticker-type choice is needed.
-2. Import actual PNG, JPEG, WebP, GIF or MP4 files with the system file picker, or share one or multiple files to Sticker Studio from another app.
-3. Review imports, open their editor if needed, and choose a destination pack. Photos, animated images and videos can be saved to the same pack in one batch. Errors are reported for each file.
-4. Still editor: crop edges, rotate, manually erase/restore, add and drag text, adjust a white outline, undo/redo and inspect light/dark transparency. Changing the crop or rotation resets brush strokes; Undo restores them.
-5. Animated editor: crop, rotate, choose start/end and preview the selected loop. Still-only brush/text controls are not offered for animation. Shorten a clip if it cannot fit the size limit after quality/frame-rate reduction.
-6. Tap a saved sticker to edit it again, move it earlier/later, remove it or use its first frame as the pack icon. Rename/delete packs from the pack screen.
-7. With 3–30 valid stickers and an icon, **Add to WhatsApp** becomes available. If both WhatsApp and WhatsApp Business are installed, select the destination. Up to ten packs can be exposed; hide a pack to make room for another. Hiding does not delete copies WhatsApp already cached.
-
-Draft packs may contain fewer than three stickers. Packs accept both static and animated sources. WhatsApp requires uniform export formats: when a pack contains animation, still stickers are automatically wrapped as two identical animation frames without re-encoding the image, so they continue to look still. Original files and editing instructions are retained. Originals and editing instructions are stored separately from generated assets in app-private storage; deleting the source download does not break the collection. Uninstalling this app deletes that collection. Backup/restore is deferred.
-
-Sticker.ly is supported only when it supplies actual shared or saved media. Links, codes, private storage and proprietary pack archives are outside this version. There is no automatic background removal.
-
-## Build
-
-Pinned toolchain: JDK 17, Gradle 8.11.1, Android Gradle Plugin 8.9.2, Kotlin 2.1.20, Compose BOM 2025.04.01, Room 2.7.1, SDK/build tools 35, NDK 27.0.12077973, CMake 3.22.1. Dependency versions are in the Gradle files. The APK includes ARM64, ARMv7 and x86-64 native libraries, with 16 KB shared-library alignment.
-
-On Windows:
-
-```powershell
-./scripts/setup.ps1
-./scripts/build.ps1
-# With an emulator/device connected:
-./scripts/build.ps1 -Test
+```bash
+git clone https://github.com/Floflorean/sticker-studio.git
+cd sticker-studio
+./scripts/setup.ps1   # Windows bootstrap into .tools/
+./scripts/build.ps1   # Builds R8 release APK to deliverables/Sticker-Studio.apk
 ```
 
-The setup script installs project-local tools in `.tools/` and writes `local.properties`. Alternatively use an existing JDK 17/Android SDK and configure `JAVA_HOME` and `sdk.dir`. Open this folder in Android Studio, or run `gradlew.bat :app:assembleDebug` (`./gradlew` on Linux/macOS with an existing SDK). Internet access is needed for the first build; runtime processing is offline.
+By default, local release builds fall back to debug signing so anyone can compile and sideload an installable 120Hz R8 APK without provisioning a keystore.
 
-Output: `app/build/outputs/apk/debug/app-debug.apk`. `scripts/build.ps1` copies the test build to `deliverables/Nihil-and-catz.apk`. Source includes libwebp, so no native dependency download is needed during compilation. Tool downloads and build caches are excluded from the source handoff.
+## Credits
 
-## Format and security
-
-Still stickers are 512 × 512 WebP, up to 100 KB; animation is 512 × 512 WebP, up to 500 KB and ten seconds, with frames at least 8 ms. Tray icons are 96 × 96 PNG, up to 50 KB. Compatible WebP is validated and preserved without recompression. Other inputs are rendered onto a transparent canvas. GIF disposal is handled by Glide; libwebp composes animated WebP frames. Video frames use Android's decoder and retain display rotation.
-
-Frames are processed incrementally, with progress, cooperative cancellation between decode/encode steps, and reduced quality/sample rate on retry. One decode/encode call must finish before cancellation can take effect. Imported files are capped at 100 MB, animation dimensions at 4096 pixels, video dimensions at 8192, and still images at 100 megapixels. Inputs exceeding a phone's estimated animation memory budget are rejected with a resize message.
-
-The provider at `com.stickerstudio.stickers` uses WhatsApp's read permission. It exposes only eligible packs explicitly added, whitelists current asset/tray filenames, checks canonical parent paths and rejects all writes. Originals, edits, database files and unlisted paths cannot be served. Pack IDs are stable; asset versions increase after changes. Conversion commits metadata only after successful output, and failed replacements leave saved assets intact.
-
-Protocol references: [WhatsApp Android contract](https://github.com/WhatsApp/stickers/blob/main/Android/README.md), [libwebp container API](https://developers.google.com/speed/webp/docs/container-api), [AGP compatibility](https://developer.android.com/build/releases/agp-8-9-0-release-notes). See `THIRD_PARTY_NOTICES.md` for dependencies and licenses, and `VALIDATION.md` for actual verification results and pending device checks.
+Forked and redesigned from [projectGloria/Whatsapp-Sticker-Maker](https://github.com/projectGloria/Whatsapp-Sticker-Maker) (bundled `libwebp` 1.6.0 and Glide's GIF decoder).

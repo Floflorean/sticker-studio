@@ -1,21 +1,16 @@
-# Gloria files
-gloriaTools/
-AGENTS.md
-CLAUDE.md
-
 # OS files
 .DS_Store
 .DS_Store?
 Thumbs.db
 Desktop.ini
+[Dd]esktop.ini
 
 # Editors and IDEs
 .idea/
 .vs/
+*.iml
 *.suo
 *.user
-*.userosscache
-*.sln.docstates
 *.swp
 *.swo
 *~
@@ -26,7 +21,7 @@ logs/
 tmp/
 temp/
 
-# Local environment and secrets
+# Local environment, secrets, and signing keys
 .env
 .env.*
 !.env.example
@@ -35,47 +30,27 @@ temp/
 *.key
 *.p12
 *.pfx
+*.jks
+*.keystore
+keystore.properties
 
-# Node.js / JavaScript / TypeScript
-node_modules/
-.npm/
-.pnpm-store/
-.npm-debug.log*
-.yarn/*
-!.yarn/patches/
-!.yarn/plugins/
-!.yarn/releases/
-!.yarn/versions/
-dist/
-
-# Rust / Tauri
-/target/
-src-tauri/target/
-src-tauri/gen/
-stage/
-
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-.python-version
-.venv/
-venv/
-env/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
-
-# .NET / C#
-bin/
-obj/
-*.pdb
-*.cache
+# Android / Gradle / Native build outputs
+.gradle/
+.kotlin/
+.tools/
+**/build/
+**/.cxx/
+local.properties
+*.class
+*.jar
+*.war
+*.ear
+*.apk
+*.aab
+deliverables/
+app/src/main/cpp/libwebp/.git/
 
 # C / C++ / CMake
-build/
 cmake-build-*/
 CMakeFiles/
 CMakeCache.txt
@@ -89,25 +64,5 @@ compile_commands.json
 *.dll
 *.exe
 
-# Java / Kotlin / Android / Gradle
-.gradle/
-**/build/
-local.properties
-*.class
-*.jar
-*.war
-*.ear
-
 # Test and coverage output
 coverage/
-.nyc_output/
-
-# --- Repo-specific (kept by Brain) ---
-.tools/
-.kotlin/
-**/.cxx/
-*.iml
-deliverables/
-/backUP/
-app/src/main/cpp/libwebp/.git/
-[Dd]esktop.ini

@@ -31,7 +31,7 @@ class WastickersArchiveTest {
                 zip.closeEntry()
             }
             add("title.txt", "My Cat Pack\n".toByteArray(Charsets.UTF_8))
-            add("author.txt", "Saulo".toByteArray(Charsets.UTF_8))
+            add("author.txt", "Author".toByteArray(Charsets.UTF_8))
             add("tray.png", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3))
             add("10.webp", "RIFF1234WEBP".toByteArray(Charsets.ISO_8859_1))
             add("2.webp", "RIFF5678WEBP".toByteArray(Charsets.ISO_8859_1))

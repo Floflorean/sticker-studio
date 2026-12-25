@@ -42,6 +42,13 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     var selected by mutableStateOf<String?>(null)
     private val sessions = app.getSharedPreferences("import_sessions", 0)
+    private var darkAmoledState by mutableStateOf(sessions.getBoolean("dark_amoled", true))
+    var isDarkAmoled: Boolean
+        get() = darkAmoledState
+        set(value) {
+            darkAmoledState = value
+            sessions.edit().putBoolean("dark_amoled", value).apply()
+        }
     private var destinationState by mutableStateOf(sessions.getString("destination", null))
     var destination: String?
         get() = destinationState
@@ -59,23 +66,51 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf<String?>(null)
     var progress by mutableFloatStateOf(0f)
+    private val editorStoreLock = Any()
+    private var editorSaveGen = 0L
+    private var pendingEditorJson: String? = null
     private var editorSaveJob: Job? = null
     private var editorState by mutableStateOf<EditorTarget?>(null)
     var editor: EditorTarget?
         get() = editorState
         set(value) {
+            editorState?.persist = null
             editorState = value
             editorSaveJob?.cancel()
+            val gen = synchronized(editorStoreLock) { ++editorSaveGen }
+            val raw = SessionStore.encodeEditor(value)
+            pendingEditorJson = null
+            synchronized(editorStoreLock) {
+                SessionStore.saveEditorRaw(sessions, raw)
+            }
             value?.persist = {
+                val snapshot = SessionStore.encodeEditor(value)
+                val nextGen = synchronized(editorStoreLock) { ++editorSaveGen }
+                pendingEditorJson = snapshot
                 editorSaveJob?.cancel()
                 editorSaveJob =
                     viewModelScope.launch(Dispatchers.IO) {
                         delay(250)
-                        SessionStore.saveEditor(sessions, value)
+                        synchronized(editorStoreLock) {
+                            if (nextGen == editorSaveGen) {
+                                SessionStore.saveEditorRaw(sessions, snapshot)
+                                pendingEditorJson = null
+                            }
+                        }
                     }
             }
-            SessionStore.saveEditor(sessions, value)
         }
+
+    override fun onCleared() {
+        val pendingJson = pendingEditorJson
+        if (pendingJson != null) {
+            synchronized(editorStoreLock) {
+                SessionStore.saveEditorRaw(sessions, pendingJson)
+                pendingEditorJson = null
+            }
+        }
+        super.onCleared()
+    }
 
     private var work: Job? = null
 
@@ -87,6 +122,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        val initialPending = pendingState.toList()
         viewModelScope.launch {
             val restored = mutate {
                 repo.ensureSystemFolders()
@@ -94,25 +130,27 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                 contents.forEach { repo.cleanup(it.pack.id) }
                 val originals = contents.flatMap { it.stickers }.map { it.original }
                 val alreadySaved =
-                    pending.filter { item ->
+                    initialPending.filter { item ->
                         originals.any { it.endsWith("_" + item.media.file.name) }
                     }
+                val filteredPending = initialPending.filterNot { it in alreadySaved }
                 if (alreadySaved.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
-                        pending = pending.filterNot { it in alreadySaved }
+                        pending = filteredPending
                     }
                     alreadySaved.forEach { it.media.file.delete() }
                 }
-                SessionStore.restoreEditor(repo, sessions)
+                SessionStore.restoreEditor(repo, sessions, filteredPending)
             }
             if (editor == null && restored != null) editor = restored
         }
         // Only abandoned, uncommitted imports live in this legacy cache folder.
+        val activeFiles = initialPending.map { it.media.file }.toSet()
         viewModelScope.launch(Dispatchers.IO) {
             File(app.cacheDir, "imports")
                 .listFiles()
                 ?.filter { candidate ->
-                    pending.none { it.media.file == candidate } &&
+                    candidate !in activeFiles &&
                         System.currentTimeMillis() - candidate.lastModified() > 24 * 60 * 60 * 1000L
                 }
                 ?.forEach { it.delete() }
@@ -138,6 +176,12 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun removePack(id: String) {
+        if (destination == id) destination = null
+        if (selected == id) selected = null
+        action { repo.removePack(id) }
+    }
+
     fun receive(uris: List<Uri>) {
         if (busy != null) {
             message = "Finish or cancel the current operation before importing more files."
@@ -161,7 +205,11 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                             if (isArchive) {
                                 archiveUris += uri
                             } else {
-                                mutate { collected += ImportItem(MediaEngine.copyIncoming(app, uri)) }
+                                val copied =
+                                    withContext(Dispatchers.IO) {
+                                        MediaEngine.copyIncoming(app, uri)
+                                    }
+                                collected += ImportItem(copied)
                             }
                         } catch (c: CancellationException) {
                             throw c
@@ -220,105 +268,110 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                                     if (chunks.size == 1) extracted.name
                                     else "${extracted.name.take(120)} (${chunkIdx + 1})"
                                 var createdPackId: String? = null
-                                mutate {
-                                    val pack = repo.create(packName, author = extracted.author)
-                                    createdPackId = pack.id
-                                    packsCreated++
-                                    if (firstPackId == null) {
-                                        firstPackId = pack.id
-                                        lastPackName = pack.name
-                                    }
-                                    val dir = repo.folder(pack.id)
-                                    var trayName = ""
-                                    var insertedCount = 0
-                                    if (chunkIdx == 0 && extracted.trayFile != null) {
-                                        runCatching {
-                                            val bmp = MediaEngine.firstFrame(extracted.trayFile)
-                                            try {
-                                                val tn = "tray_${UUID.randomUUID()}.png"
-                                                MediaEngine.writeTray(bmp, File(dir, tn))
-                                                trayName = tn
-                                            } finally {
-                                                bmp.recycle()
-                                            }
+                                try {
+                                    mutate {
+                                        val pack = repo.create(packName, author = extracted.author)
+                                        createdPackId = pack.id
+                                        packsCreated++
+                                        if (firstPackId == null) {
+                                            firstPackId = pack.id
+                                            lastPackName = pack.name
                                         }
-                                    }
-                                    for (stickerFile in chunk) {
-                                        ensureActive()
-                                        val sid = UUID.randomUUID().toString()
-                                        val out = File(dir, "$sid.webp")
-                                        val original =
-                                            File(dir, "${sid}_original_${stickerFile.name}")
-                                        var committed = false
-                                        try {
-                                            val media =
-                                                MediaEngine.inspect(stickerFile, stickerFile.name)
-                                            val duration =
-                                                MediaEngine.convert(media, Edit(), out) {}
-                                            stickerFile.copyTo(original, overwrite = true)
-                                            if (trayName.isEmpty()) {
-                                                val b = MediaEngine.firstFrame(out)
+                                        val dir = repo.folder(pack.id)
+                                        var trayName = ""
+                                        var insertedCount = 0
+                                        if (chunkIdx == 0 && extracted.trayFile != null) {
+                                            runCatching {
+                                                val bmp = MediaEngine.firstFrame(extracted.trayFile)
                                                 try {
                                                     val tn = "tray_${UUID.randomUUID()}.png"
-                                                    MediaEngine.writeTray(b, File(dir, tn))
+                                                    MediaEngine.writeTray(bmp, File(dir, tn))
                                                     trayName = tn
                                                 } finally {
-                                                    b.recycle()
+                                                    bmp.recycle()
                                                 }
                                             }
-                                            repo.db.runInTransaction {
-                                                val current =
-                                                    repo.dao.pack(pack.id)
-                                                        ?: error("Pack was deleted")
-                                                repo.dao.insert(
-                                                    Sticker(
-                                                        sid,
-                                                        pack.id,
-                                                        out.name,
-                                                        original.name,
-                                                        media.kind,
-                                                        Edit().json(),
-                                                        insertedCount,
-                                                        duration,
-                                                    )
-                                                )
-                                                repo.dao.update(
-                                                    current.pack.copy(
-                                                        version = current.pack.version + 1,
-                                                        tray = trayName,
-                                                    )
-                                                )
-                                            }
-                                            committed = true
-                                            insertedCount++
-                                            totalImported++
-                                        } catch (c: CancellationException) {
-                                            throw c
-                                        } catch (e: Exception) {
-                                            failures += "${stickerFile.name}: ${e.message}"
-                                        } finally {
-                                            if (!committed) {
-                                                out.delete()
-                                                original.delete()
-                                            }
-                                            processedInArchive++
-                                            progress =
-                                                (archiveIdx +
-                                                    processedInArchive.toFloat() / totalStickers) /
-                                                    uris.size
                                         }
+                                        for (stickerFile in chunk) {
+                                            ensureActive()
+                                            val sid = UUID.randomUUID().toString()
+                                            val out = File(dir, "$sid.webp")
+                                            val original =
+                                                File(dir, "${sid}_original_${stickerFile.name}")
+                                            var committed = false
+                                            try {
+                                                val media =
+                                                    MediaEngine.inspect(stickerFile, stickerFile.name)
+                                                val duration =
+                                                    MediaEngine.convert(media, Edit(), out) {}
+                                                stickerFile.copyTo(original, overwrite = true)
+                                                if (trayName.isEmpty()) {
+                                                    val b = MediaEngine.firstFrame(out)
+                                                    try {
+                                                        val tn = "tray_${UUID.randomUUID()}.png"
+                                                        MediaEngine.writeTray(b, File(dir, tn))
+                                                        trayName = tn
+                                                    } finally {
+                                                        b.recycle()
+                                                    }
+                                                }
+                                                repo.db.runInTransaction {
+                                                    val current =
+                                                        repo.dao.pack(pack.id)
+                                                            ?: error("Pack was deleted")
+                                                    repo.dao.insert(
+                                                        Sticker(
+                                                            sid,
+                                                            pack.id,
+                                                            out.name,
+                                                            original.name,
+                                                            media.kind,
+                                                            Edit().json(),
+                                                            insertedCount,
+                                                            duration,
+                                                        )
+                                                    )
+                                                    repo.dao.update(
+                                                        current.pack.copy(
+                                                            version = current.pack.version + 1,
+                                                            tray = trayName,
+                                                        )
+                                                    )
+                                                }
+                                                committed = true
+                                                insertedCount++
+                                                totalImported++
+                                            } catch (c: CancellationException) {
+                                                throw c
+                                            } catch (e: Exception) {
+                                                failures += "${stickerFile.name}: ${e.message}"
+                                            } finally {
+                                                if (!committed) {
+                                                    out.delete()
+                                                    original.delete()
+                                                }
+                                                processedInArchive++
+                                                progress =
+                                                    (archiveIdx +
+                                                        processedInArchive.toFloat() / totalStickers) /
+                                                        uris.size
+                                            }
+                                        }
+                                        repo.cleanup(pack.id)
+                                        repo.notifyChange()
                                     }
-                                    repo.cleanup(pack.id)
-                                    repo.notifyChange()
-                                }
-                                if (createdPackId != null) {
-                                    // Leave empty packs untouched or remove if every file failed.
-                                    mutate {
-                                        val check = repo.dao.pack(createdPackId!!)
-                                        if (check != null && check.stickers.isEmpty()) {
-                                            repo.removePack(createdPackId!!)
-                                            packsCreated--
-                                            if (firstPackId == createdPackId) firstPackId = null
+                                } finally {
+                                    val cid = createdPackId
+                                    if (cid != null) {
+                                        withContext(NonCancellable + Dispatchers.IO) {
+                                            mutationGate.withLock {
+                                                val check = repo.dao.pack(cid)
+                                                if (check != null && check.stickers.isEmpty()) {
+                                                    repo.removePack(cid)
+                                                    packsCreated--
+                                                    if (firstPackId == cid) firstPackId = null
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -343,7 +396,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                     message = "Import cancelled. $totalImported completed stickers kept."
                 } finally {
                     errors = errors + failures
-                    firstPackId?.let { selected = it }
+                    if (pending.isEmpty()) firstPackId?.let { selected = it }
                     busy = null
                 }
             }
@@ -412,13 +465,21 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discard() {
+        if (busy != null) {
+            message = "Finish or cancel the current operation first."
+            return
+        }
         val discarded = pending
         pending = emptyList()
         discarded.forEach { it.media.file.delete() }
     }
 
     fun drop(index: Int) {
-        val discarded = pending[index]
+        if (busy != null) {
+            message = "Finish or cancel the current operation first."
+            return
+        }
+        val discarded = pending.getOrNull(index) ?: return
         pending = pending.filterIndexed { i, _ -> i != index }
         discarded.media.file.delete()
     }
@@ -431,11 +492,12 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun editIncoming(index: Int) {
-        val item = pending[index]
+        val item = pending.getOrNull(index) ?: return
         editor = EditorTarget(item.media, item.edit, pendingIndex = index)
     }
 
     fun acceptEdit(edit: Edit) {
+        if (busy != null) return
         val target = editor ?: return
         if (target.pendingIndex != null) {
             pending =
@@ -487,6 +549,10 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveImports(packId: String) {
+        if (busy != null) {
+            message = "Finish or cancel the current operation first."
+            return
+        }
         val batch = pending.toList()
         if (batch.isEmpty()) return
         busy = "Creating stickers"

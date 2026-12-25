@@ -1,16 +1,17 @@
 package com.stickerstudio
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.*
-import androidx.core.view.WindowCompat
+import androidx.compose.runtime.LaunchedEffect
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<StudioModel>()
@@ -25,26 +26,45 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        requestHighestRefreshRate()
         setContent {
-            val dark = isSystemInDarkTheme()
-            SideEffect {
-                WindowCompat.getInsetsController(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
-                }
+            val isDark = model.isDarkAmoled
+            LaunchedEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle =
+                        if (isDark) SystemBarStyle.dark(Color.TRANSPARENT)
+                        else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                    navigationBarStyle =
+                        if (isDark) SystemBarStyle.dark(Color.TRANSPARENT)
+                        else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                )
             }
-            StudioApp(model) { pack, target ->
-                try {
-                    enablePack.launch(
-                        Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK")
-                            .setPackage(target)
-                            .putExtra("sticker_pack_id", pack.id)
-                            .putExtra("sticker_pack_authority", "$packageName.stickers")
-                            .putExtra("sticker_pack_name", pack.name)
+            StudioTheme(darkAmoled = isDark) {
+                RadialThemeRevealHost(
+                    isDark = isDark,
+                    onFlipTheme = { model.isDarkAmoled = it },
+                ) { triggerReveal ->
+                    StudioApp(
+                        model = model,
+                        onToggleTheme = triggerReveal,
+                        export = { pack, target ->
+                            try {
+                                enablePack.launch(
+                                    Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK")
+                                        .setPackage(target)
+                                        .putExtra("sticker_pack_id", pack.id)
+                                        .putExtra("sticker_pack_authority", "$packageName.stickers")
+                                        .putExtra("sticker_pack_name", pack.name)
+                                )
+                            } catch (e: Exception) {
+                                model.message = "Could not open WhatsApp: ${e.message}"
+                            }
+                        },
                     )
-                } catch (e: Exception) {
-                    model.message = "Could not open WhatsApp: ${e.message}"
                 }
             }
         }
@@ -53,8 +73,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Keep the launch identity stable; the model consumes each new share directly.
         receive(intent)
+    }
+
+    private fun requestHighestRefreshRate() {
+        runCatching {
+            val activeDisplay =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    display
+                } else {
+                    @Suppress("DEPRECATION") windowManager.defaultDisplay
+                }
+            val currentMode = activeDisplay?.mode ?: return
+            val bestMode =
+                activeDisplay.supportedModes
+                    .filter {
+                        it.physicalWidth == currentMode.physicalWidth &&
+                            it.physicalHeight == currentMode.physicalHeight
+                    }
+                    .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > 60f) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -68,8 +111,7 @@ class MainActivity : ComponentActivity() {
             intent.action = null
             return
         }
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE)
-            return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val uris =
             buildList {
                     if (action == Intent.ACTION_SEND_MULTIPLE)

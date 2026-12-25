@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.85"
+        android:scaleY="0.85">
+        <!-- Pure white die-cut sticker body with true negative-space peel gap and punched 4-point sparkle -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M39,26 H69 Q82,26 82,39 V54.75 H64 Q54.75,54.75 54.75,64 V82 H39 Q26,82 26,69 V39 Q26,26 39,26 Z M44,34.5 Q44,41.2 46.2,42.8 Q48.2,44.5 53.5,44.5 Q48.2,44.5 46.2,46.2 Q44,47.8 44,54.5 Q44,47.8 41.8,46.2 Q39.8,44.5 34.5,44.5 Q39.8,44.5 41.8,42.8 Q44,41.2 44,34.5 Z" />
+        <!-- Emerald curled corner flap -->
+        <path
+            android:fillColor="#10B981"
+            android:pathData="M58,81 L58,64 Q58,58 64,58 L81,58 Z" />
+    </group>
+</vector>

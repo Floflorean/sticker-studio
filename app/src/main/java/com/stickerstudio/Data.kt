@@ -70,12 +70,14 @@ interface StudioDao {
     @Query("SELECT * FROM stickers WHERE id=:id") fun sticker(id: String): Sticker?
 
     @Transaction
-    @Query("SELECT * FROM packs WHERE exposed=1 ORDER BY created DESC LIMIT 10")
+    @Query("SELECT * FROM packs WHERE exposed=1 AND kind='pack' ORDER BY created DESC LIMIT 10")
     fun exposedPacks(): List<PackContents>
 
-    @Query("SELECT COUNT(*) FROM packs WHERE exposed=1") fun exposedCount(): Int
+    @Query("SELECT COUNT(*) FROM packs WHERE exposed=1 AND kind='pack'") fun exposedCount(): Int
 
     @Insert fun insert(pack: Pack)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE) fun insertIgnore(pack: Pack)
 
     @Insert fun insert(sticker: Sticker)
 
@@ -178,7 +180,8 @@ class Repository(val context: Context) {
             "Use a name from 1 to 128 characters."
         }
         db.runInTransaction {
-            val p = dao.pack(id)!!.pack
+            val p = dao.pack(id)?.pack ?: error("Pack was deleted")
+            require(!p.isSystem) { "System folders cannot be renamed." }
             dao.update(
                 p.copy(
                     name = name.trim(),
@@ -191,7 +194,11 @@ class Repository(val context: Context) {
     }
 
     fun removePack(id: String) {
-        dao.deletePack(id)
+        db.runInTransaction {
+            val p = dao.pack(id)?.pack ?: return@runInTransaction
+            require(!p.isSystem) { "System folders cannot be deleted." }
+            dao.deletePack(id)
+        }
         File(root, id).deleteRecursively()
         notifyChange()
     }
@@ -232,27 +239,22 @@ class Repository(val context: Context) {
 
     fun ensureSystemFolders() {
         db.runInTransaction {
-            val all = dao.all()
-            if (all.none { it.pack.kind == "unpacked" }) {
-                dao.insert(
-                    Pack(
-                        id = UNPACKED_ID,
-                        name = "Unpacked",
-                        animated = false,
-                        kind = "unpacked",
-                    )
+            dao.insertIgnore(
+                Pack(
+                    id = UNPACKED_ID,
+                    name = "Unpacked",
+                    animated = false,
+                    kind = "unpacked",
                 )
-            }
-            if (all.none { it.pack.kind == "archived" }) {
-                dao.insert(
-                    Pack(
-                        id = ARCHIVED_ID,
-                        name = "Archived",
-                        animated = false,
-                        kind = "archived",
-                    )
+            )
+            dao.insertIgnore(
+                Pack(
+                    id = ARCHIVED_ID,
+                    name = "Archived",
+                    animated = false,
+                    kind = "archived",
                 )
-            }
+            )
         }
     }
 
@@ -272,7 +274,7 @@ class Repository(val context: Context) {
     }
 
     fun moveToPack(stickers: List<Sticker>, targetPackId: String): Int {
-        val toMove = stickers.filter { it.packId != targetPackId }
+        val toMove = stickers.filter { it.packId != targetPackId }.distinctBy { it.id }
         if (toMove.isEmpty()) return 0
         val targetBefore = dao.pack(targetPackId) ?: error("Destination pack was deleted")
         if (!targetBefore.pack.isSystem) {
@@ -282,52 +284,86 @@ class Repository(val context: Context) {
             }
         }
         val targetDir = folder(targetPackId)
-        val copiedFiles = mutableListOf<File>()
+        val createdFiles = mutableListOf<File>()
         val sourcePackIds = toMove.map { it.packId }.toSet()
+        var generatedTrayName = ""
+        var generatedTrayFile: File? = null
+        var movedCount = 0
         try {
             toMove.forEach { s ->
                 val srcAsset = file(s)
                 if (srcAsset.isFile) {
                     val dstAsset = File(targetDir, s.asset)
-                    srcAsset.copyTo(dstAsset, overwrite = true)
-                    copiedFiles += dstAsset
+                    if (!dstAsset.exists()) {
+                        val tmp = File(targetDir, "${s.asset}.tmp")
+                        srcAsset.copyTo(tmp, overwrite = true)
+                        if (!tmp.renameTo(dstAsset)) {
+                            tmp.copyTo(dstAsset, overwrite = true)
+                            tmp.delete()
+                        }
+                        createdFiles += dstAsset
+                    }
                 }
                 val srcOrig = original(s)
                 if (srcOrig.isFile) {
                     val dstOrig = File(targetDir, s.original)
-                    srcOrig.copyTo(dstOrig, overwrite = true)
-                    copiedFiles += dstOrig
+                    if (!dstOrig.exists()) {
+                        val tmp = File(targetDir, "${s.original}.tmp")
+                        srcOrig.copyTo(tmp, overwrite = true)
+                        if (!tmp.renameTo(dstOrig)) {
+                            tmp.copyTo(dstOrig, overwrite = true)
+                            tmp.delete()
+                        }
+                        createdFiles += dstOrig
+                    }
                 }
             }
-            var newTray = targetBefore.pack.tray
-            if (newTray.isBlank()) {
-                val firstAsset = File(targetDir, toMove.first().asset)
-                if (firstAsset.isFile) {
-                    val bmp = MediaEngine.firstFrame(firstAsset)
-                    try {
-                        val trayName = "tray_${UUID.randomUUID()}.png"
-                        val trayFile = File(targetDir, trayName)
-                        MediaEngine.writeTray(bmp, trayFile)
-                        copiedFiles += trayFile
-                        newTray = trayName
-                    } finally {
-                        bmp.recycle()
-                    }
+            if (targetBefore.pack.tray.isBlank()) {
+                for (s in toMove) {
+                    val candidate = File(targetDir, s.asset)
+                    if (!candidate.isFile) continue
+                    val ok =
+                        runCatching {
+                            val bmp = MediaEngine.firstFrame(candidate)
+                            try {
+                                val trayName = "tray_${UUID.randomUUID()}.png"
+                                val trayFile = File(targetDir, trayName)
+                                MediaEngine.writeTray(bmp, trayFile)
+                                createdFiles += trayFile
+                                generatedTrayName = trayName
+                                generatedTrayFile = trayFile
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                    if (ok.isSuccess && generatedTrayName.isNotBlank()) break
                 }
             }
             db.runInTransaction {
                 val currentTarget = dao.pack(targetPackId) ?: error("Destination pack was deleted")
-                var nextPos = (currentTarget.stickers.maxOfOrNull { it.position } ?: -1) + 1
-                toMove.forEach { s ->
-                    val currentSticker = dao.sticker(s.id) ?: return@forEach
-                    dao.update(currentSticker.copy(packId = targetPackId, position = nextPos++))
+                val liveToMove =
+                    toMove.mapNotNull { dao.sticker(it.id) }.filter { it.packId != targetPackId }
+                if (!currentTarget.pack.isSystem) {
+                    val remainingSlots = 30 - currentTarget.stickers.size
+                    require(liveToMove.size <= remainingSlots) {
+                        "Target pack only has $remainingSlots slot${if (remainingSlots == 1) "" else "s"} left."
+                    }
                 }
+                var nextPos = (currentTarget.stickers.maxOfOrNull { it.position } ?: -1) + 1
+                liveToMove.forEach { s ->
+                    dao.update(s.copy(packId = targetPackId, position = nextPos++))
+                }
+                movedCount = liveToMove.size
+                val finalTray = currentTarget.pack.tray.ifBlank { generatedTrayName }
                 dao.update(
                     currentTarget.pack.copy(
                         version = currentTarget.pack.version + 1,
-                        tray = newTray,
+                        tray = finalTray,
                     )
                 )
+                if (finalTray != generatedTrayName) {
+                    generatedTrayFile?.delete()
+                }
                 sourcePackIds.forEach { srcId ->
                     val srcPack = dao.pack(srcId) ?: return@forEach
                     val remaining = srcPack.stickers
@@ -340,20 +376,21 @@ class Repository(val context: Context) {
                         )
                     )
                     if (srcPack.pack.exposed && remaining.size >= 3) {
-                        normalizePublished(srcId)
+                        expose(srcId, createdFiles)
                     }
                 }
                 if (currentTarget.pack.exposed && !currentTarget.pack.isSystem) {
-                    normalizePublished(targetPackId)
+                    expose(targetPackId, createdFiles)
                 }
             }
         } catch (e: Exception) {
-            copiedFiles.forEach { it.delete() }
+            createdFiles.forEach { it.delete() }
             throw e
         }
         sourcePackIds.forEach { cleanup(it) }
+        cleanup(targetPackId)
         notifyChange()
-        return toMove.size
+        return movedCount
     }
 
     fun chooseTray(s: Sticker) {
@@ -389,7 +426,7 @@ class Repository(val context: Context) {
         )
     }
 
-    fun expose(id: String) {
+    fun expose(id: String, generatedCollector: MutableList<File>? = null) {
         val generated = mutableListOf<File>()
         try {
             db.runInTransaction {
@@ -404,6 +441,7 @@ class Repository(val context: Context) {
                         if (animated && s.duration == 0) {
                             File(folder(id), "${s.id}_${UUID.randomUUID()}_mixed.webp").also {
                                 generated += it
+                                generatedCollector?.add(it)
                                 it.writeBytes(NativeWebp.wrapStill(file(s).path))
                                 require(it.length() in 1..Limits.ANIMATED_BYTES) {
                                     "Sticker exceeds 500 KB"
@@ -438,10 +476,13 @@ class Repository(val context: Context) {
                 )
             }
         } catch (e: Exception) {
-            generated.forEach { it.delete() }
+            if (generatedCollector == null) generated.forEach { it.delete() }
             throw e
         }
-        notifyChange()
+        if (generatedCollector == null) {
+            cleanup(id)
+            notifyChange()
+        }
     }
 
     fun normalizePublished(id: String) {

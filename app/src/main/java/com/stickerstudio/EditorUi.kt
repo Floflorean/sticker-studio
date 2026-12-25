@@ -8,13 +8,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.*
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +32,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -114,7 +121,13 @@ private fun applyCropDrag(
         val h = b - t
         val nl = (l + dx).coerceIn(0f, (1f - w).coerceAtLeast(0f))
         val nt = (t + dy).coerceIn(0f, (1f - h).coerceAtLeast(0f))
-        return startEdit.copy(left = nl, top = nt, right = nl + w, bottom = nt + h, strokes = emptyList())
+        return startEdit.copy(
+            left = nl,
+            top = nt,
+            right = nl + w,
+            bottom = nt + h,
+            strokes = emptyList(),
+        )
     }
 
     if (mode == CropMode.FREE) {
@@ -144,62 +157,69 @@ private fun applyCropDrag(
         return startEdit.copy(left = l, top = t, right = r, bottom = b, strokes = emptyList())
     }
 
-    // Pixel-locked 1:1 square crop
     val sl = startEdit.left * imgW
     val st = startEdit.top * imgH
     val sr = startEdit.right * imgW
     val sb = startEdit.bottom * imgH
-    val minPx = max(imgW, imgH) * minFrac
+    val minPx = min(imgW, imgH) * minFrac
     val startSide = min(sr - sl, sb - st).coerceAtLeast(minPx)
 
     val (nl, nt, nr, nb) =
         when (handle) {
             CropHandle.TOP_LEFT -> {
                 val maxSide = min(sr, sb)
+                val safeMin = min(minPx, maxSide)
                 val delta = (-totalDx - totalDy) * 0.5f
-                val side = (startSide + delta).coerceIn(minPx, maxSide)
+                val side = (startSide + delta).coerceIn(safeMin, maxSide)
                 floatArrayOf(sr - side, sb - side, sr, sb)
             }
             CropHandle.TOP_RIGHT -> {
                 val maxSide = min(imgW - sl, sb)
+                val safeMin = min(minPx, maxSide)
                 val delta = (totalDx - totalDy) * 0.5f
-                val side = (startSide + delta).coerceIn(minPx, maxSide)
+                val side = (startSide + delta).coerceIn(safeMin, maxSide)
                 floatArrayOf(sl, sb - side, sl + side, sb)
             }
             CropHandle.BOTTOM_LEFT -> {
                 val maxSide = min(sr, imgH - st)
+                val safeMin = min(minPx, maxSide)
                 val delta = (-totalDx + totalDy) * 0.5f
-                val side = (startSide + delta).coerceIn(minPx, maxSide)
+                val side = (startSide + delta).coerceIn(safeMin, maxSide)
                 floatArrayOf(sr - side, st, sr, st + side)
             }
             CropHandle.BOTTOM_RIGHT -> {
                 val maxSide = min(imgW - sl, imgH - st)
+                val safeMin = min(minPx, maxSide)
                 val delta = (totalDx + totalDy) * 0.5f
-                val side = (startSide + delta).coerceIn(minPx, maxSide)
+                val side = (startSide + delta).coerceIn(safeMin, maxSide)
                 floatArrayOf(sl, st, sl + side, st + side)
             }
             CropHandle.LEFT -> {
                 val cy = (st + sb) * 0.5f
                 val maxSide = min(sr, min(cy * 2f, (imgH - cy) * 2f))
-                val side = (startSide - totalDx).coerceIn(minPx, maxSide)
+                val safeMin = min(minPx, maxSide)
+                val side = (startSide - totalDx).coerceIn(safeMin, maxSide)
                 floatArrayOf(sr - side, cy - side * 0.5f, sr, cy + side * 0.5f)
             }
             CropHandle.RIGHT -> {
                 val cy = (st + sb) * 0.5f
                 val maxSide = min(imgW - sl, min(cy * 2f, (imgH - cy) * 2f))
-                val side = (startSide + totalDx).coerceIn(minPx, maxSide)
+                val safeMin = min(minPx, maxSide)
+                val side = (startSide + totalDx).coerceIn(safeMin, maxSide)
                 floatArrayOf(sl, cy - side * 0.5f, sl + side, cy + side * 0.5f)
             }
             CropHandle.TOP -> {
                 val cx = (sl + sr) * 0.5f
                 val maxSide = min(sb, min(cx * 2f, (imgW - cx) * 2f))
-                val side = (startSide - totalDy).coerceIn(minPx, maxSide)
+                val safeMin = min(minPx, maxSide)
+                val side = (startSide - totalDy).coerceIn(safeMin, maxSide)
                 floatArrayOf(cx - side * 0.5f, sb - side, cx + side * 0.5f, sb)
             }
             CropHandle.BOTTOM -> {
                 val cx = (sl + sr) * 0.5f
                 val maxSide = min(imgH - st, min(cx * 2f, (imgW - cx) * 2f))
-                val side = (startSide + totalDy).coerceIn(minPx, maxSide)
+                val safeMin = min(minPx, maxSide)
+                val side = (startSide + totalDy).coerceIn(safeMin, maxSide)
                 floatArrayOf(cx - side * 0.5f, st, cx + side * 0.5f, st + side)
             }
             CropHandle.MOVE -> floatArrayOf(sl, st, sr, sb)
@@ -216,28 +236,30 @@ private fun applyCropDrag(
 
 private val TEXT_COLORS =
     listOf(
-        android.graphics.Color.WHITE,
-        android.graphics.Color.BLACK,
-        android.graphics.Color.parseColor("#FFD54F"),
-        android.graphics.Color.parseColor("#EF5350"),
-        android.graphics.Color.parseColor("#4FC3F7"),
-        android.graphics.Color.parseColor("#F48FB1"),
+        android.graphics.Color.WHITE to "White",
+        android.graphics.Color.BLACK to "Black",
+        android.graphics.Color.parseColor("#FFD54F") to "Yellow",
+        android.graphics.Color.parseColor("#FB7185") to "Coral",
+        android.graphics.Color.parseColor("#38BDF8") to "Blue",
+        android.graphics.Color.parseColor("#34D399") to "Emerald",
     )
 
 @Composable
 fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> Unit) {
+    val colors = StudioTheme.colors
+    val haptics = rememberAppHaptics()
     var draft by target::draft
     val undo = target.undo
     val redo = target.redo
-    var tool by remember { mutableStateOf("Crop") }
-    var cropMode by remember { mutableStateOf(CropMode.FREE) }
-    var brush by remember { mutableFloatStateOf(36f) }
-    var dark by remember { mutableStateOf(false) }
-    var play by remember { mutableStateOf(false) }
-    var discard by remember { mutableStateOf(false) }
+    var tool by rememberSaveable { mutableStateOf("Crop") }
+    var cropModeName by rememberSaveable { mutableStateOf(CropMode.FREE.name) }
+    val cropMode = CropMode.entries.firstOrNull { it.name == cropModeName } ?: CropMode.FREE
+    var brush by rememberSaveable { mutableFloatStateOf(36f) }
+    var darkCanvas by remember(colors.isDark) { mutableStateOf(colors.isDark) }
+    var play by rememberSaveable { mutableStateOf(false) }
+    var discard by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    // Used so a continuous slider drag becomes a single undo step.
     var sliderBaseline by remember { mutableStateOf<Edit?>(null) }
 
     fun pushUndo(previous: Edit) {
@@ -260,9 +282,7 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
     }
     fun sliderFinish() {
         val base = sliderBaseline
-        if (base != null && base != draft) {
-            pushUndo(base)
-        }
+        if (base != null && base != draft) pushUndo(base)
         sliderBaseline = null
     }
     fun leave() {
@@ -315,46 +335,79 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
         properties =
             DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Surface(Modifier.fillMaxSize()) {
+        Surface(Modifier.fillMaxSize(), color = colors.bg) {
             BackHandler { leave() }
             Scaffold(
+                containerColor = colors.bg,
+                contentColor = colors.textPrimary,
                 topBar = {
-                    TopAppBar(
-                        title = {
-                            Text(if (target.media.animated) "Animation studio" else "Photo studio")
-                        },
-                        navigationIcon = {
+                    Row(
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.width(76.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
                             IconButton(onClick = { leave() }) {
-                                Icon(Icons.Outlined.Close, "Close editor")
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    "Close editor",
+                                    tint = colors.textPrimary,
+                                )
                             }
-                        },
-                        actions = {
+                        }
+                        Text(
+                            if (target.media.animated) "Animation" else "Editor",
+                            style = StudioType.TitleNav,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Box(
+                            modifier = Modifier.width(76.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            val canSave =
+                                source != null &&
+                                    (!target.media.animated || draft.end - draft.start in 8..10000)
                             Button(
-                                onClick = { onSave(draft) },
-                                enabled =
-                                    source != null &&
-                                        (!target.media.animated ||
-                                            draft.end - draft.start in 8..10000),
-                                modifier = Modifier.padding(end = 8.dp),
+                                onClick = {
+                                    haptics.confirm()
+                                    onSave(draft)
+                                },
+                                enabled = canSave,
+                                shape = CircleShape,
+                                colors =
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = colors.accentSolid,
+                                        contentColor = colors.onAccentSolid,
+                                        disabledContainerColor = colors.surfaceHigh,
+                                        disabledContentColor = colors.textTertiary,
+                                    ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                             ) {
-                                Text("Save")
+                                Text("Save", fontWeight = FontWeight.SemiBold)
                             }
-                        },
-                    )
-                }
+                        }
+                    }
+                },
             ) { insets ->
                 Column(
                     Modifier.padding(insets).fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // FIXED TOP SECTION: canvas + quick actions + tool chips (never fights scroll!)
+                    // Fixed top preview/crop canvas (never fights scroll)
                     Box(
                         Modifier.fillMaxWidth()
                             .padding(horizontal = 16.dp)
                             .heightIn(max = 360.dp)
                             .aspectRatio(1f)
-                            .clip(RoundedCornerShape(24.dp))
-                            .checker(dark)
+                            .clip(RoundedCornerShape(20.dp))
+                            .editorChecker(darkCanvas)
                             .align(Alignment.CenterHorizontally),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -445,304 +498,460 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
                                     Image(
                                         preview!!.asComposeImage(),
                                         "Edited sticker preview",
-                                        Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize(),
                                     )
                                 }
-                            else -> CircularProgressIndicator()
+                            else -> CircularProgressIndicator(color = colors.accent)
                         }
                     }
 
+                    // Action row: Undo/Redo, Play/Pause, Canvas bg toggle
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             IconButton(
                                 onClick = {
                                     if (undo.isNotEmpty()) {
+                                        haptics.tick()
                                         redo.add(draft)
                                         draft = undo.removeAt(undo.lastIndex)
                                     }
                                 },
                                 enabled = undo.isNotEmpty(),
                             ) {
-                                Icon(Icons.AutoMirrored.Outlined.Undo, "Undo")
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.Undo,
+                                    "Undo",
+                                    tint =
+                                        if (undo.isNotEmpty()) colors.textPrimary
+                                        else colors.textTertiary,
+                                )
                             }
                             IconButton(
                                 onClick = {
                                     if (redo.isNotEmpty()) {
+                                        haptics.tick()
                                         undo.add(draft)
                                         draft = redo.removeAt(redo.lastIndex)
                                     }
                                 },
                                 enabled = redo.isNotEmpty(),
                             ) {
-                                Icon(Icons.AutoMirrored.Outlined.Redo, "Redo")
-                            }
-                        }
-                        if (target.media.animated)
-                            FilledTonalIconButton(onClick = { play = !play }) {
                                 Icon(
-                                    if (play) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                    if (play) "Pause preview" else "Play selection",
+                                    Icons.AutoMirrored.Rounded.Redo,
+                                    "Redo",
+                                    tint =
+                                        if (redo.isNotEmpty()) colors.textPrimary
+                                        else colors.textTertiary,
                                 )
                             }
-                        TextButton(onClick = { dark = !dark }) {
-                            Text(if (dark) "Light bg" else "Dark bg")
+                        }
+                        if (target.media.animated) {
+                            Box(
+                                modifier =
+                                    Modifier.size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptics.tick()
+                                            play = !play
+                                        },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier.size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.accentSoft),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (play) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        if (play) "Pause preview" else "Play selection",
+                                        tint = colors.accent,
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(onClick = { darkCanvas = !darkCanvas }) {
+                            Text(
+                                if (darkCanvas) "Light bg" else "Dark bg",
+                                color = colors.textSecondary,
+                            )
                         }
                     }
 
+                    // Borderless tonal tool chips
                     Row(
                         Modifier.fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp),
+                            .padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         (if (target.media.animated) listOf("Crop", "Trim")
                             else listOf("Crop", "Erase", "Restore", "Text", "Outline"))
                             .forEach { label ->
-                                FilterChip(
+                                EditorPillChip(
+                                    label = label,
                                     selected = tool == label,
                                     onClick = {
+                                        haptics.tick()
                                         tool = label
                                         play = false
                                     },
-                                    label = { Text(label) },
                                 )
                             }
                     }
 
-                    // SCROLLABLE BOTTOM SECTION: active tool controls
-                    Column(
-                        Modifier.weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    // Scrollable tool panel
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                        color = colors.surfaceCard,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     ) {
-                        when (tool) {
-                            "Crop" -> {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    FilterChip(
-                                        selected = cropMode == CropMode.FREE,
-                                        onClick = { cropMode = CropMode.FREE },
-                                        label = { Text("Free") },
-                                    )
-                                    FilterChip(
-                                        selected = cropMode == CropMode.SQUARE,
-                                        onClick = {
-                                            cropMode = CropMode.SQUARE
-                                            rotatedSource?.let { bmp ->
-                                                change(centerSquareCrop(draft, bmp.width, bmp.height))
-                                            }
-                                        },
-                                        label = { Text("1:1 Square") },
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            change(
-                                                draft.copy(
-                                                    turns = (draft.turns + 1) % 4,
-                                                    left = 0f,
-                                                    top = 0f,
-                                                    right = 1f,
-                                                    bottom = 1f,
-                                                    strokes = emptyList(),
-                                                )
-                                            )
-                                        }
-                                    ) {
-                                        Icon(Icons.Outlined.Rotate90DegreesCcw, null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Rotate 90°")
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            val reset =
-                                                draft.copy(
-                                                    left = 0f,
-                                                    top = 0f,
-                                                    right = 1f,
-                                                    bottom = 1f,
-                                                    strokes = emptyList(),
-                                                )
-                                            val next =
-                                                if (cropMode == CropMode.SQUARE && rotatedSource != null)
-                                                    centerSquareCrop(
-                                                        reset,
-                                                        rotatedSource!!.width,
-                                                        rotatedSource!!.height,
+                        Column(
+                            Modifier.fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            when (tool) {
+                                "Crop" -> {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        EditorPillChip(
+                                            label = "Free",
+                                            selected = cropMode == CropMode.FREE,
+                                            onClick = {
+                                                haptics.tick()
+                                                cropModeName = CropMode.FREE.name
+                                            },
+                                        )
+                                        EditorPillChip(
+                                            label = "1:1 Square",
+                                            selected = cropMode == CropMode.SQUARE,
+                                            onClick = {
+                                                haptics.tick()
+                                                cropModeName = CropMode.SQUARE.name
+                                                rotatedSource?.let { bmp ->
+                                                    change(
+                                                        centerSquareCrop(
+                                                            draft,
+                                                            bmp.width,
+                                                            bmp.height,
+                                                        )
                                                     )
-                                                else reset
-                                            change(next)
-                                        }
-                                    ) {
-                                        Text("Reset crop")
+                                                }
+                                            },
+                                        )
                                     }
-                                }
-                                Text(
-                                    "Drag corners or edges to crop, or drag inside the box to move it.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (draft.strokes.isNotEmpty())
-                                    Text(
-                                        "Changing crop or rotation resets brush strokes. Undo restores them.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                            }
-                            "Erase",
-                            "Restore" -> {
-                                Text(
-                                    if (tool == "Erase")
-                                        "Brush over the background to remove it."
-                                    else "Brush over erased areas to bring the image back."
-                                )
-                                LabeledSlider(
-                                    "Brush size · ${brush.toInt()} px",
-                                    brush,
-                                    8f..100f,
-                                    onChange = { brush = it },
-                                )
-                            }
-                            "Text" -> {
-                                OutlinedTextField(
-                                    value = draft.text,
-                                    onValueChange = {
-                                        if (it.length <= 200) change(draft.copy(text = it))
-                                    },
-                                    label = { Text("Sticker text") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("Color", style = MaterialTheme.typography.labelLarge)
-                                    TEXT_COLORS.forEach { argb ->
-                                        val selected = draft.textColor == argb
-                                        Box(
-                                            Modifier.size(30.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(argb))
-                                                .border(
-                                                    width = if (selected) 3.dp else 1.dp,
-                                                    color =
-                                                        if (selected)
-                                                            MaterialTheme.colorScheme.primary
-                                                        else Color.Gray.copy(alpha = 0.6f),
-                                                    shape = CircleShape,
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Surface(
+                                            onClick = {
+                                                haptics.tick()
+                                                change(
+                                                    draft.copy(
+                                                        turns = (draft.turns + 1) % 4,
+                                                        left = 0f,
+                                                        top = 0f,
+                                                        right = 1f,
+                                                        bottom = 1f,
+                                                        strokes = emptyList(),
+                                                    )
                                                 )
-                                                .clickable { change(draft.copy(textColor = argb)) }
-                                        )
-                                    }
-                                }
-                                LabeledSlider(
-                                    "Text size · ${draft.textSize.toInt()}",
-                                    draft.textSize,
-                                    20f..100f,
-                                    onChange = { sliderChange(draft.copy(textSize = it)) },
-                                    onFinish = { sliderFinish() },
-                                )
-                                Text(
-                                    "Drag the text on the canvas to position it.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            "Outline" ->
-                                LabeledSlider(
-                                    "White outline · ${draft.outline.toInt()} px",
-                                    draft.outline,
-                                    0f..20f,
-                                    onChange = { sliderChange(draft.copy(outline = it)) },
-                                    onFinish = { sliderFinish() },
-                                )
-                            "Trim" -> {
-                                val maxDur = target.media.duration.coerceAtLeast(8)
-                                Text(
-                                    "${"%.2f".format(draft.start/1000f)}s – ${"%.2f".format(draft.end/1000f)}s · ${"%.2f".format((draft.end-draft.start)/1000f)}s selected",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Row(
-                                    Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    listOf(3000 to "3s", 5000 to "5s", 10000 to "10s").forEach {
-                                        (lenMs, label) ->
-                                        AssistChip(
-                                            onClick = {
-                                                val s = draft.start.coerceIn(0, (maxDur - 8).coerceAtLeast(0))
-                                                val e = min(maxDur, s + lenMs)
-                                                val adjStart =
-                                                    if (e - s < lenMs && e == maxDur)
-                                                        max(0, maxDur - lenMs)
-                                                    else s
-                                                change(draft.copy(start = adjStart, end = e))
                                             },
-                                            label = { Text(label) },
-                                        )
-                                    }
-                                    if (target.media.duration <= 10000) {
-                                        AssistChip(
+                                            shape = CircleShape,
+                                            color = colors.surfaceHigh,
+                                        ) {
+                                            Row(
+                                                Modifier.padding(
+                                                    horizontal = 14.dp,
+                                                    vertical = 10.dp,
+                                                ),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Rotate90DegreesCcw,
+                                                    null,
+                                                    tint = colors.textPrimary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Text(
+                                                    "Rotate 90°",
+                                                    style = StudioType.RowTitle,
+                                                    color = colors.textPrimary,
+                                                )
+                                            }
+                                        }
+                                        TextButton(
                                             onClick = {
-                                                change(draft.copy(start = 0, end = maxDur))
-                                            },
-                                            label = { Text("Full") },
-                                        )
+                                                haptics.tick()
+                                                val reset =
+                                                    draft.copy(
+                                                        left = 0f,
+                                                        top = 0f,
+                                                        right = 1f,
+                                                        bottom = 1f,
+                                                        strokes = emptyList(),
+                                                    )
+                                                val next =
+                                                    if (
+                                                        cropMode == CropMode.SQUARE &&
+                                                            rotatedSource != null
+                                                    )
+                                                        centerSquareCrop(
+                                                            reset,
+                                                            rotatedSource!!.width,
+                                                            rotatedSource!!.height,
+                                                        )
+                                                    else reset
+                                                change(next)
+                                            }
+                                        ) {
+                                            Text("Reset", color = colors.textSecondary)
+                                        }
                                     }
-                                }
-                                RangeSlider(
-                                    value =
-                                        draft.start.toFloat().coerceIn(0f, maxDur.toFloat())..draft
-                                            .end
-                                            .toFloat()
-                                            .coerceIn(0f, maxDur.toFloat()),
-                                    onValueChange = { range ->
-                                        sliderChange(
-                                            draft.copy(
-                                                start = range.start.toInt(),
-                                                end = range.endInclusive.toInt(),
-                                            )
-                                        )
-                                    },
-                                    onValueChangeFinished = { sliderFinish() },
-                                    valueRange = 0f..maxDur.toFloat(),
-                                )
-                                if (draft.end - draft.start !in 8..10000)
                                     Text(
-                                        "Select between 0.008 and 10 seconds to save.",
-                                        color = MaterialTheme.colorScheme.error,
+                                        "Drag corners or edges to crop, or drag inside to move.",
+                                        style = StudioType.Caption,
+                                        color = colors.textSecondary,
                                     )
-                                Text(
-                                    "If a detailed animation cannot fit in 500 KB, shorten the selection and try again.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                    if (draft.strokes.isNotEmpty())
+                                        Text(
+                                            "Changing crop or rotation clears brush strokes (Undo restores them).",
+                                            style = StudioType.Caption,
+                                            color = colors.amber,
+                                        )
+                                }
+                                "Erase",
+                                "Restore" -> {
+                                    Text(
+                                        if (tool == "Erase")
+                                            "Brush over areas to make them transparent."
+                                        else "Brush over erased areas to bring them back.",
+                                        style = StudioType.Body,
+                                        color = colors.textSecondary,
+                                    )
+                                    LabeledSlider(
+                                        "Brush size · ${brush.toInt()} px",
+                                        brush,
+                                        8f..100f,
+                                        onChange = { brush = it },
+                                    )
+                                }
+                                "Text" -> {
+                                    TextField(
+                                        value = draft.text,
+                                        onValueChange = {
+                                            if (it.length <= 200) change(draft.copy(text = it))
+                                        },
+                                        label = { Text("Sticker text") },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors =
+                                            TextFieldDefaults.colors(
+                                                focusedContainerColor = colors.surfaceHigh,
+                                                unfocusedContainerColor = colors.surfaceHigh,
+                                                focusedIndicatorColor = Color.Transparent,
+                                                unfocusedIndicatorColor = Color.Transparent,
+                                                focusedTextColor = colors.textPrimary,
+                                                unfocusedTextColor = colors.textPrimary,
+                                                focusedLabelColor = colors.accent,
+                                                unfocusedLabelColor = colors.textSecondary,
+                                            ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TEXT_COLORS.forEach { (argb, colorName) ->
+                                            val selected = draft.textColor == argb
+                                            Box(
+                                                Modifier.size(48.dp)
+                                                    .clip(CircleShape)
+                                                    .semantics {
+                                                        contentDescription = "Text color $colorName"
+                                                    }
+                                                    .selectable(
+                                                        selected = selected,
+                                                        role = Role.RadioButton,
+                                                        onClick = {
+                                                            haptics.tick()
+                                                            change(draft.copy(textColor = argb))
+                                                        },
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Box(
+                                                    Modifier.size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (selected) colors.accent
+                                                            else
+                                                                colors.textTertiary.copy(
+                                                                    alpha = 0.35f
+                                                                )
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Box(
+                                                        Modifier.size(if (selected) 26.dp else 30.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(argb))
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    LabeledSlider(
+                                        "Size · ${draft.textSize.toInt()}",
+                                        draft.textSize,
+                                        20f..100f,
+                                        onChange = { sliderChange(draft.copy(textSize = it)) },
+                                        onFinish = { sliderFinish() },
+                                    )
+                                    Text(
+                                        "Drag directly on the canvas to position text.",
+                                        style = StudioType.Caption,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                                "Outline" ->
+                                    LabeledSlider(
+                                        "White outline · ${draft.outline.toInt()} px",
+                                        draft.outline,
+                                        0f..20f,
+                                        onChange = { sliderChange(draft.copy(outline = it)) },
+                                        onFinish = { sliderFinish() },
+                                    )
+                                "Trim" -> {
+                                    val maxDur = target.media.duration.coerceAtLeast(8)
+                                    Text(
+                                        "${"%.2f".format(draft.start / 1000f)}s – ${"%.2f".format(draft.end / 1000f)}s · ${"%.2f".format((draft.end - draft.start) / 1000f)}s",
+                                        style = StudioType.SectionTitle,
+                                        color = colors.textPrimary,
+                                    )
+                                    Row(
+                                        Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        listOf(3000 to "3s", 5000 to "5s", 10000 to "10s").forEach {
+                                            (lenMs, label) ->
+                                            EditorPillChip(
+                                                label = label,
+                                                selected = false,
+                                                onClick = {
+                                                    haptics.tick()
+                                                    val s =
+                                                        draft.start.coerceIn(
+                                                            0,
+                                                            (maxDur - 8).coerceAtLeast(0),
+                                                        )
+                                                    val e = min(maxDur, s + lenMs)
+                                                    val adjStart =
+                                                        if (e - s < lenMs && e == maxDur)
+                                                            max(0, maxDur - lenMs)
+                                                        else s
+                                                    change(draft.copy(start = adjStart, end = e))
+                                                },
+                                            )
+                                        }
+                                        if (target.media.duration <= 10000) {
+                                            EditorPillChip(
+                                                label = "Full",
+                                                selected =
+                                                    draft.start == 0 && draft.end >= maxDur,
+                                                onClick = {
+                                                    haptics.tick()
+                                                    change(draft.copy(start = 0, end = maxDur))
+                                                },
+                                            )
+                                        }
+                                    }
+                                    RangeSlider(
+                                        value =
+                                            draft.start.toFloat().coerceIn(0f, maxDur.toFloat())..draft
+                                                .end
+                                                .toFloat()
+                                                .coerceIn(0f, maxDur.toFloat()),
+                                        onValueChange = { range ->
+                                            sliderChange(
+                                                draft.copy(
+                                                    start = range.start.toInt(),
+                                                    end = range.endInclusive.toInt(),
+                                                )
+                                            )
+                                        },
+                                        onValueChangeFinished = { sliderFinish() },
+                                        valueRange = 0f..maxDur.toFloat(),
+                                        colors =
+                                            SliderDefaults.colors(
+                                                thumbColor = colors.accent,
+                                                activeTrackColor = colors.accentSolid,
+                                                inactiveTrackColor = colors.surfaceHigh,
+                                            ),
+                                    )
+                                    if (draft.end - draft.start !in 8..10000)
+                                        Text(
+                                            "Select between 0.008 and 10 seconds to save.",
+                                            color = colors.coral,
+                                            style = StudioType.Caption,
+                                        )
+                                }
                             }
+                            error?.let {
+                                Text(it, color = colors.coral, style = StudioType.Caption)
+                            }
+                            Spacer(Modifier.height(16.dp))
                         }
-                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        Spacer(Modifier.height(24.dp))
                     }
                 }
             }
             if (discard)
                 AlertDialog(
                     onDismissRequest = { discard = false },
-                    title = { Text("Discard these edits?") },
-                    text = { Text("Your saved sticker and original will be kept.") },
-                    confirmButton = { TextButton(onClick = onDismiss) { Text("Discard edits") } },
+                    containerColor = colors.surfaceCard,
+                    title = { Text("Discard these edits?", color = colors.textPrimary) },
+                    text = {
+                        Text(
+                            "Your saved sticker and original stay untouched.",
+                            color = colors.textSecondary,
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = onDismiss) {
+                            Text("Discard", color = colors.coral)
+                        }
+                    },
                     dismissButton = {
-                        TextButton(onClick = { discard = false }) { Text("Keep editing") }
+                        TextButton(onClick = { discard = false }) {
+                            Text("Keep editing", color = colors.textSecondary)
+                        }
                     },
                 )
         }
+    }
+}
+
+@Composable
+private fun EditorPillChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = StudioTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) colors.accentSoft else colors.surfaceHigh,
+    ) {
+        Text(
+            label,
+            style = StudioType.Caption,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) colors.accent else colors.textSecondary,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
     }
 }
 
@@ -876,7 +1085,6 @@ private fun InteractiveCropCanvas(
             val ch = cb - ct
             val scrim = Color.Black.copy(alpha = 0.58f)
 
-            // 4 dark scrim rectangles outside the crop area
             drawRect(scrim, topLeft = Offset.Zero, size = Size(size.width, ct.coerceAtLeast(0f)))
             drawRect(
                 scrim,
@@ -890,7 +1098,6 @@ private fun InteractiveCropCanvas(
                 size = Size((size.width - cr).coerceAtLeast(0f), ch),
             )
 
-            // Rule-of-thirds grid
             val gridColor = Color.White.copy(alpha = 0.35f)
             for (i in 1..2) {
                 val gx = cl + cw * i / 3f
@@ -899,7 +1106,6 @@ private fun InteractiveCropCanvas(
                 drawLine(gridColor, Offset(cl, gy), Offset(cr, gy), strokeWidth = gridStrokePx)
             }
 
-            // White crop border
             drawRect(
                 color = Color.White,
                 topLeft = Offset(cl, ct),
@@ -907,7 +1113,6 @@ private fun InteractiveCropCanvas(
                 style = ComposeStroke(width = borderStrokePx),
             )
 
-            // Edge pills
             val midX = (cl + cr) * 0.5f
             val midY = (ct + cb) * 0.5f
             val pillRadius = CornerRadius(pillThickPx / 2f, pillThickPx / 2f)
@@ -936,9 +1141,13 @@ private fun InteractiveCropCanvas(
                 cornerRadius = pillRadius,
             )
 
-            // L-shaped corner handles
             val arm = min(armPx, min(cw, ch) * 0.4f)
-            val lStroke = ComposeStroke(width = handleStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val lStroke =
+                ComposeStroke(
+                    width = handleStrokePx,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
             val cornersPath =
                 Path().apply {
                     moveTo(cl, ct + arm); lineTo(cl, ct); lineTo(cl + arm, ct)
@@ -959,54 +1168,70 @@ private fun LabeledSlider(
     onChange: (Float) -> Unit,
     onFinish: () -> Unit = {},
 ) {
+    val colors = StudioTheme.colors
     Column {
-        Text(label, style = MaterialTheme.typography.labelLarge)
+        Text(label, style = StudioType.Caption, color = colors.textSecondary)
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             onValueChangeFinished = onFinish,
             valueRange = range,
+            colors =
+                SliderDefaults.colors(
+                    thumbColor = colors.accent,
+                    activeTrackColor = colors.accentSolid,
+                    inactiveTrackColor = colors.surfaceHigh,
+                ),
         )
     }
 }
 
 @Composable
 private fun AnimationPlayback(media: Incoming, edit: Edit, modifier: Modifier) {
+    val colors = StudioTheme.colors
     var failure by remember { mutableStateOf<String?>(null) }
     val frame by
         produceState<Bitmap?>(null, media.file, edit) {
             try {
                 while (true) {
-                    withContext(Dispatchers.IO) {
-                        val source = FrameSource.open(media, edit.start)
-                        val clock = android.os.SystemClock.elapsedRealtime()
-                        try {
-                            var before = if (media.kind == "video") edit.start else 0
-                            while (true) {
-                                val next = source.next() ?: break
-                                val after = next.second
-                                try {
-                                    if (after > edit.start && before < edit.end) {
-                                        value =
-                                            withContext(Dispatchers.Default) {
-                                                Renderer.render(next.first, edit, false)
-                                            }
-                                        delay(
-                                            (clock + minOf(after, edit.end) -
-                                                    edit.start -
-                                                    android.os.SystemClock.elapsedRealtime())
-                                                .coerceAtLeast(0)
-                                        )
+                    val emitted =
+                        withContext(Dispatchers.IO) {
+                            val source = FrameSource.open(media, edit.start)
+                            val clock = android.os.SystemClock.elapsedRealtime()
+                            var emittedFrame = false
+                            try {
+                                var before = if (media.kind == "video") edit.start else 0
+                                while (true) {
+                                    val next = source.next() ?: break
+                                    val after = next.second
+                                    try {
+                                        if (after > edit.start && before < edit.end) {
+                                            emittedFrame = true
+                                            value =
+                                                withContext(Dispatchers.Default) {
+                                                    Renderer.render(next.first, edit, false)
+                                                }
+                                            delay(
+                                                (clock + minOf(after, edit.end) -
+                                                        edit.start -
+                                                        android.os.SystemClock.elapsedRealtime())
+                                                    .coerceAtLeast(0)
+                                            )
+                                        }
+                                    } finally {
+                                        next.first.recycle()
                                     }
-                                } finally {
-                                    next.first.recycle()
+                                    before = after
+                                    if (after >= edit.end) break
                                 }
-                                before = after
-                                if (after >= edit.end) break
+                            } finally {
+                                source.close()
                             }
-                        } finally {
-                            source.close()
+                            emittedFrame
                         }
+                    if (!emitted) {
+                        failure = "Cannot play this selection"
+                        break
                     }
                 }
             } catch (c: kotlinx.coroutines.CancellationException) {
@@ -1020,9 +1245,10 @@ private fun AnimationPlayback(media: Incoming, edit: Edit, modifier: Modifier) {
             Image(
                 it.asComposeImage(),
                 "Cropped and trimmed animation preview",
-                Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
             )
-        } ?: CircularProgressIndicator()
-        failure?.let { Text(it) }
+        } ?: CircularProgressIndicator(color = colors.accent)
+        failure?.let { Text(it, color = colors.coral, style = StudioType.Caption) }
     }
 }
