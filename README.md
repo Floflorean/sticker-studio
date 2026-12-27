@@ -13,6 +13,7 @@
 [![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Floflorean/sticker-studio/releases/latest)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://developer.android.com/compose)
 [![Offline](https://img.shields.io/badge/Network-No%20Internet%20Permission-0F1215?style=flat-square)](#privacy--permissions)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-10B981?style=flat-square)](LICENSE)
 
 <br />
 
@@ -72,4 +73,8 @@ By default, local release builds fall back to debug signing so anyone can compil
 
 ## Credits
 
-Forked and redesigned from [projectGloria/Whatsapp-Sticker-Maker](https://github.com/projectGloria/Whatsapp-Sticker-Maker) (bundled `libwebp` 1.6.0 and Glide's GIF decoder).
+Forked and redesigned from [projectGloria/Whatsapp-Sticker-Maker](https://github.com/projectGloria/Whatsapp-Sticker-Maker) (bundled `libwebp` 1.6.0 and Glide's GIF decoder; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
