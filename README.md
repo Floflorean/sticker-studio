@@ -1,13 +1,10 @@
-<p>
-  <a href="https://github.com/Floflorean/sticker-studio/releases/download/latest/Sticker-Studio.apk">
-    <img src="screenshots/download-button.svg" alt="Download Sticker-Studio.apk" align="right" height="58" />
-  </a>
+<h3>
+  <a href="https://github.com/Floflorean/sticker-studio/releases/download/latest/Sticker-Studio.apk"><img src="screenshots/download-button.svg" alt="Download Sticker-Studio.apk" align="right" height="84" /></a>
   <img src="screenshots/app-icon.svg" alt="Sticker Studio" align="left" width="84" height="84" />
-</p>
+  Sticker Studio
+</h3>
 
-### Sticker Studio
-
-Fast, offline WhatsApp sticker maker with interactive cropping, animated GIF/MP4 support, and `.wastickers` import/export.
+Offline WhatsApp sticker maker with interactive cropping, GIF/MP4 &amp; `.wastickers` support.
 
 <br clear="both" />
 
