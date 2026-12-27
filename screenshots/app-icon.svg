@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <defs>
+    <clipPath id="squircle">
+      <rect x="0" y="0" width="108" height="108" rx="24" ry="24" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect x="0" y="0" width="108" height="108" fill="#0C1322" />
+    <g transform="translate(54 54) scale(0.85) translate(-54 -54)">
+      <path
+        fill="#FFFFFF"
+        fill-rule="evenodd"
+        d="M39,26 H69 Q82,26 82,39 V54.75 H64 Q54.75,54.75 54.75,64 V82 H39 Q26,82 26,69 V39 Q26,26 39,26 Z M44,34.5 Q44,41.2 46.2,42.8 Q48.2,44.5 53.5,44.5 Q48.2,44.5 46.2,46.2 Q44,47.8 44,54.5 Q44,47.8 41.8,46.2 Q39.8,44.5 34.5,44.5 Q39.8,44.5 41.8,42.8 Q44,41.2 44,34.5 Z" />
+      <path
+        fill="#10B981"
+        d="M58,81 L58,64 Q58,58 64,58 L81,58 Z" />
+    </g>
+    <rect x="0.75" y="0.75" width="106.5" height="106.5" rx="23.25" ry="23.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5" />
+  </g>
+</svg>

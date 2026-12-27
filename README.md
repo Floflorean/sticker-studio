@@ -1,16 +1,21 @@
+<p>
+  <a href="https://github.com/Floflorean/sticker-studio/releases/download/latest/Sticker-Studio.apk">
+    <img src="screenshots/download-button.svg" alt="Download Sticker-Studio.apk" align="right" height="58" />
+  </a>
+  <img src="screenshots/app-icon.svg" alt="Sticker Studio" align="left" width="84" height="84" />
+</p>
+
+### Sticker Studio
+
+Fast, offline WhatsApp sticker maker with interactive cropping, animated GIF/MP4 support, and `.wastickers` import/export.
+
+<br clear="both" />
+
 <div align="center">
-
-# Sticker Studio
-
-**A fast, offline WhatsApp sticker maker with interactive cropping, animated GIF/MP4 support, and `.wastickers` import/export.**
-
-[![Download APK](https://img.shields.io/badge/Download-Sticker--Studio.apk-10B981?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Floflorean/sticker-studio/releases/download/latest/Sticker-Studio.apk)
 
 [![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Floflorean/sticker-studio/releases/latest)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://developer.android.com/compose)
 [![Offline](https://img.shields.io/badge/Network-No%20Internet%20Permission-0F1215?style=flat-square)](#privacy--permissions)
-
-*Or browse [all releases](https://github.com/Floflorean/sticker-studio/releases).*
 
 <br />
 
