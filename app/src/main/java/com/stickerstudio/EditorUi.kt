@@ -261,6 +261,7 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
     var error by remember { mutableStateOf<String?>(null) }
 
     var sliderBaseline by remember { mutableStateOf<Edit?>(null) }
+    var textUndoArmed by remember(tool) { mutableStateOf(true) }
 
     fun pushUndo(previous: Edit) {
         undo.add(previous)
@@ -322,10 +323,11 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
     val preview by
         produceState<Bitmap?>(null, source, draft, tool) {
             if (tool == "Crop") return@produceState
-            val b = source
-            if (b != null)
-                value =
-                    withContext(Dispatchers.Default) { MediaEngine.preview(target.media, b, draft) }
+            val b = source ?: return@produceState
+            if (value != null && (tool == "Erase" || tool == "Restore" || tool == "Text" || tool == "Outline")) {
+                delay(40)
+            }
+            value = withContext(Dispatchers.Default) { MediaEngine.preview(target.media, b, draft) }
         }
     val current by rememberUpdatedState(draft)
     val currentCropMode by rememberUpdatedState(cropMode)
@@ -371,9 +373,11 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
                             modifier = Modifier.width(76.dp),
                             contentAlignment = Alignment.CenterEnd,
                         ) {
+                            val maxDur = target.media.duration.coerceAtLeast(8)
+                            val effectiveEnd = draft.end.coerceAtMost(maxDur)
                             val canSave =
                                 source != null &&
-                                    (!target.media.animated || draft.end - draft.start in 8..10000)
+                                    (!target.media.animated || effectiveEnd - draft.start in 8..10000)
                             Button(
                                 onClick = {
                                     haptics.confirm()
@@ -746,7 +750,13 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
                                     TextField(
                                         value = draft.text,
                                         onValueChange = {
-                                            if (it.length <= 200) change(draft.copy(text = it))
+                                            if (it.length <= 200) {
+                                                if (textUndoArmed) {
+                                                    checkpoint()
+                                                    textUndoArmed = false
+                                                }
+                                                draft = draft.copy(text = it)
+                                            }
                                         },
                                         label = { Text("Sticker text") },
                                         shape = RoundedCornerShape(12.dp),
@@ -830,8 +840,9 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
                                     )
                                 "Trim" -> {
                                     val maxDur = target.media.duration.coerceAtLeast(8)
+                                    val effectiveEnd = draft.end.coerceAtMost(maxDur)
                                     Text(
-                                        "${"%.2f".format(draft.start / 1000f)}s – ${"%.2f".format(draft.end / 1000f)}s · ${"%.2f".format((draft.end - draft.start) / 1000f)}s",
+                                        "${"%.2f".format(draft.start / 1000f)}s – ${"%.2f".format(effectiveEnd / 1000f)}s · ${"%.2f".format((effectiveEnd - draft.start).coerceAtLeast(0) / 1000f)}s",
                                         style = StudioType.SectionTitle,
                                         color = colors.textPrimary,
                                     )
@@ -895,7 +906,7 @@ fun EditorScreen(target: EditorTarget, onDismiss: () -> Unit, onSave: (Edit) -> 
                                                 inactiveTrackColor = colors.surfaceHigh,
                                             ),
                                     )
-                                    if (draft.end - draft.start !in 8..10000)
+                                    if (effectiveEnd - draft.start !in 8..10000)
                                         Text(
                                             "Select between 0.008 and 10 seconds to save.",
                                             color = colors.coral,
@@ -1190,58 +1201,79 @@ private fun LabeledSlider(
 private fun AnimationPlayback(media: Incoming, edit: Edit, modifier: Modifier) {
     val colors = StudioTheme.colors
     var failure by remember { mutableStateOf<String?>(null) }
-    val frame by
-        produceState<Bitmap?>(null, media.file, edit) {
-            try {
-                while (true) {
-                    val emitted =
-                        withContext(Dispatchers.IO) {
-                            val source = FrameSource.open(media, edit.start)
-                            val clock = android.os.SystemClock.elapsedRealtime()
-                            var emittedFrame = false
-                            try {
-                                var before = if (media.kind == "video") edit.start else 0
-                                while (true) {
-                                    val next = source.next() ?: break
-                                    val after = next.second
-                                    try {
-                                        if (after > edit.start && before < edit.end) {
-                                            emittedFrame = true
-                                            value =
-                                                withContext(Dispatchers.Default) {
-                                                    Renderer.render(next.first, edit, false)
-                                                }
-                                            delay(
-                                                (clock + minOf(after, edit.end) -
-                                                        edit.start -
-                                                        android.os.SystemClock.elapsedRealtime())
-                                                    .coerceAtLeast(0)
-                                            )
+    var currentFrame by remember { mutableStateOf<Bitmap?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            currentFrame?.let { if (!it.isRecycled) it.recycle() }
+            currentFrame = null
+        }
+    }
+    LaunchedEffect(media.file, edit) {
+        val pendingRecycle = ArrayDeque<Bitmap>()
+        try {
+            while (true) {
+                val emitted =
+                    withContext(Dispatchers.IO) {
+                        val source = FrameSource.open(media, edit.start)
+                        val clock = android.os.SystemClock.elapsedRealtime()
+                        var emittedFrame = false
+                        try {
+                            var before = if (media.kind == "video") edit.start else 0
+                            while (true) {
+                                val next = source.next() ?: break
+                                val after = next.second
+                                try {
+                                    if (after > edit.start && before < edit.end) {
+                                        emittedFrame = true
+                                        val rendered =
+                                            withContext(Dispatchers.Default) {
+                                                Renderer.render(next.first, edit, false)
+                                            }
+                                        val prev = currentFrame
+                                        currentFrame = rendered
+                                        if (prev != null && prev !== rendered && !prev.isRecycled) {
+                                            pendingRecycle.addLast(prev)
+                                            if (pendingRecycle.size > 2) {
+                                                val old = pendingRecycle.removeFirst()
+                                                if (!old.isRecycled) old.recycle()
+                                            }
                                         }
-                                    } finally {
-                                        next.first.recycle()
+                                        delay(
+                                            (clock + minOf(after, edit.end) -
+                                                    edit.start -
+                                                    android.os.SystemClock.elapsedRealtime())
+                                                .coerceAtLeast(0)
+                                        )
                                     }
-                                    before = after
-                                    if (after >= edit.end) break
+                                } finally {
+                                    next.first.recycle()
                                 }
-                            } finally {
-                                source.close()
+                                before = after
+                                if (after >= edit.end) break
                             }
-                            emittedFrame
+                        } finally {
+                            source.close()
                         }
-                    if (!emitted) {
-                        failure = "Cannot play this selection"
-                        break
+                        emittedFrame
                     }
+                if (!emitted) {
+                    failure = "Cannot play this selection"
+                    break
                 }
-            } catch (c: kotlinx.coroutines.CancellationException) {
-                throw c
-            } catch (e: Exception) {
-                failure = e.message ?: "Cannot play this media"
+            }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            failure = e.message ?: "Cannot play this media"
+        } finally {
+            while (pendingRecycle.isNotEmpty()) {
+                val old = pendingRecycle.removeFirst()
+                if (old !== currentFrame && !old.isRecycled) old.recycle()
             }
         }
+    }
     Box(modifier, contentAlignment = Alignment.Center) {
-        frame?.let {
+        currentFrame?.takeIf { !it.isRecycled }?.let {
             Image(
                 it.asComposeImage(),
                 "Cropped and trimmed animation preview",

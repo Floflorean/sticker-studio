@@ -123,12 +123,18 @@ class StickerProvider : ContentProvider() {
                 p[0] != "stickers_asset"
         )
             throw FileNotFoundException()
-        val c = exposed(p[1]).firstOrNull { it.pack.id == p[1] } ?: throw FileNotFoundException()
-        if (p[2] != c.pack.tray && c.stickers.none { it.asset == p[2] })
+        val c = repo.dao.pack(p[1]) ?: throw FileNotFoundException()
+        if (!c.pack.exposed || c.pack.isSystem || c.stickers.size !in 3..30) {
             throw FileNotFoundException()
+        }
+        if (p[2] != c.pack.tray && c.stickers.none { it.asset == p[2] }) {
+            throw FileNotFoundException()
+        }
         val parent = repo.folder(c.pack.id).canonicalFile
         val f = File(parent, p[2]).canonicalFile
         if (f.parentFile != parent || !f.isFile) throw FileNotFoundException()
+        val maxBytes = if (p[2] == c.pack.tray) 51200L else if (c.pack.animated) Limits.ANIMATED_BYTES.toLong() else Limits.STATIC_BYTES.toLong()
+        if (f.length() !in 1..maxBytes) throw FileNotFoundException()
         return f
     }
 

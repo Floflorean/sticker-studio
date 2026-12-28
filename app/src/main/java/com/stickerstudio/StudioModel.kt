@@ -8,7 +8,10 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -65,7 +68,8 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
     var errors by mutableStateOf<List<String>>(emptyList())
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf<String?>(null)
-    var progress by mutableFloatStateOf(0f)
+    private val _progress = MutableStateFlow(0f)
+    val progress: StateFlow<Float> = _progress.asStateFlow()
     private val editorStoreLock = Any()
     private var editorSaveGen = 0L
     private var pendingEditorJson: String? = null
@@ -77,16 +81,18 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
             editorState?.persist = null
             editorState = value
             editorSaveJob?.cancel()
-            val gen = synchronized(editorStoreLock) { ++editorSaveGen }
             val raw = SessionStore.encodeEditor(value)
-            pendingEditorJson = null
             synchronized(editorStoreLock) {
+                ++editorSaveGen
+                pendingEditorJson = null
                 SessionStore.saveEditorRaw(sessions, raw)
             }
             value?.persist = {
                 val snapshot = SessionStore.encodeEditor(value)
-                val nextGen = synchronized(editorStoreLock) { ++editorSaveGen }
-                pendingEditorJson = snapshot
+                val nextGen = synchronized(editorStoreLock) {
+                    pendingEditorJson = snapshot
+                    ++editorSaveGen
+                }
                 editorSaveJob?.cancel()
                 editorSaveJob =
                     viewModelScope.launch(Dispatchers.IO) {
@@ -102,9 +108,9 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
         }
 
     override fun onCleared() {
-        val pendingJson = pendingEditorJson
-        if (pendingJson != null) {
-            synchronized(editorStoreLock) {
+        synchronized(editorStoreLock) {
+            val pendingJson = pendingEditorJson
+            if (pendingJson != null) {
                 SessionStore.saveEditorRaw(sessions, pendingJson)
                 pendingEditorJson = null
             }
@@ -188,7 +194,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
             return
         }
         busy = "Checking shared files"
-        progress = 0f
+        _progress.value = 0f
         work =
             viewModelScope.launch {
                 val collected = mutableListOf<ImportItem>()
@@ -216,7 +222,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                         } catch (e: Exception) {
                             failures += "File ${i+1}: ${e.message}"
                         }
-                        progress = (i + 1).toFloat() / uris.size
+                        _progress.value = (i + 1).toFloat() / uris.size
                     }
                 } finally {
                     pending = pending + collected
@@ -236,7 +242,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
             return
         }
         busy = "Importing sticker pack"
-        progress = 0f
+        _progress.value = 0f
         work =
             viewModelScope.launch {
                 val app = getApplication<Application>()
@@ -351,7 +357,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                                                     original.delete()
                                                 }
                                                 processedInArchive++
-                                                progress =
+                                                _progress.value =
                                                     (archiveIdx +
                                                         processedInArchive.toFloat() / totalStickers) /
                                                         uris.size
@@ -408,7 +414,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
             return
         }
         busy = "Exporting .wastickers"
-        progress = 0.25f
+        _progress.value = 0.25f
         work =
             viewModelScope.launch {
                 try {
@@ -420,7 +426,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                             destUri,
                         )
                     }
-                    progress = 1f
+                    _progress.value = 1f
                     message = "Exported ${pack.pack.name}.wastickers"
                 } catch (c: CancellationException) {
                     message = "Export cancelled."
@@ -438,7 +444,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
             return
         }
         busy = "Exporting all packs"
-        progress = 0f
+        _progress.value = 0f
         work =
             viewModelScope.launch {
                 try {
@@ -449,9 +455,9 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                                 repo,
                                 packs,
                                 destUri,
-                            ) { progress = it }
+                            ) { _progress.value = it }
                         }
-                    progress = 1f
+                    _progress.value = 1f
                     message =
                         "Exported $count pack${if (count == 1) "" else "s"} to backup .zip! You can save or share it straight to Google Drive."
                 } catch (c: CancellationException) {
@@ -471,7 +477,9 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
         }
         val discarded = pending
         pending = emptyList()
-        discarded.forEach { it.media.file.delete() }
+        viewModelScope.launch(Dispatchers.IO) {
+            discarded.forEach { it.media.file.delete() }
+        }
     }
 
     fun drop(index: Int) {
@@ -481,7 +489,9 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
         }
         val discarded = pending.getOrNull(index) ?: return
         pending = pending.filterIndexed { i, _ -> i != index }
-        discarded.media.file.delete()
+        viewModelScope.launch(Dispatchers.IO) {
+            discarded.media.file.delete()
+        }
     }
 
     fun openEditor(s: Sticker) {
@@ -509,7 +519,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
         }
         val sticker = target.sticker ?: return
         busy = "Saving sticker"
-        progress = 0f
+        _progress.value = 0f
         work =
             viewModelScope.launch {
                 val dir = repo.folder(sticker.packId)
@@ -519,7 +529,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                 try {
                     mutate {
                         val duration =
-                            MediaEngine.convert(target.media, edit, out) { progress = it }
+                            MediaEngine.convert(target.media, edit, out) { _progress.value = it }
                         ensureActive()
                         repo.db.runInTransaction {
                             val current =
@@ -527,7 +537,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                             repo.dao.update(
                                 current.copy(asset = asset, edit = edit.json(), duration = duration)
                             )
-                            val p = repo.dao.pack(sticker.packId)!!.pack
+                            val p = repo.dao.pack(sticker.packId)?.pack ?: error("Pack was deleted")
                             repo.dao.update(p.copy(version = p.version + 1))
                             repo.normalizePublished(sticker.packId)
                         }
@@ -556,7 +566,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
         val batch = pending.toList()
         if (batch.isEmpty()) return
         busy = "Creating stickers"
-        progress = 0f
+        _progress.value = 0f
         work =
             viewModelScope.launch {
                 val completed = mutableSetOf<File>()
@@ -585,7 +595,7 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                                 }
                                 val duration =
                                     MediaEngine.convert(item.media, item.edit, out) {
-                                        progress = (i + it) / batch.size
+                                        _progress.value = (i + it) / batch.size
                                     }
                                 ensureActive()
                                 item.media.file.inputStream().use { input ->
@@ -664,7 +674,12 @@ class StudioModel(app: Application) : AndroidViewModel(app) {
                     message = "Import cancelled. ${completed.size} completed stickers kept."
                 } finally {
                     pending = pending.filterNot { it.media.file in completed }
-                    completed.forEach { it.delete() }
+                    val toDelete = completed.toList()
+                    if (toDelete.isNotEmpty()) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            toDelete.forEach { it.delete() }
+                        }
+                    }
                     errors = errors + failures
                     selected = packId
                     busy = null

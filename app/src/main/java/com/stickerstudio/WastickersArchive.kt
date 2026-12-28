@@ -138,6 +138,8 @@ object WastickersArchive {
             while (true) {
                 checkpoint()
                 val entry = zip.nextEntry ?: break
+                var abortArchive = false
+                var skipCloseEntry = false
                 try {
                     if (entry.isDirectory) continue
                     val rawNormalized = entry.name.replace('\\', '/')
@@ -156,6 +158,8 @@ object WastickersArchive {
                     entryCount++
                     if (entryCount > MAX_ENTRIES) {
                         warnings += "Archive exceeded $MAX_ENTRIES entries; remaining files skipped."
+                        abortArchive = true
+                        skipCloseEntry = true
                         break
                     }
 
@@ -187,9 +191,16 @@ object WastickersArchive {
                         outFile.delete()
                         if (totalExtractedBytes > MAX_TOTAL_BYTES) {
                             warnings += "Archive exceeded 150 MB uncompressed limit; remaining files skipped."
+                            abortArchive = true
+                            skipCloseEntry = true
                             break
                         }
-                        if (tooBig) warnings += "Skipped $baseName (exceeds 20 MB)."
+                        if (tooBig) {
+                            warnings += "Skipped $baseName (exceeds 20 MB); stopped reading archive for safety."
+                            abortArchive = true
+                            skipCloseEntry = true
+                            break
+                        }
                         continue
                     }
 
@@ -219,8 +230,12 @@ object WastickersArchive {
                         }
                     }
                 } finally {
-                    zip.closeEntry()
+                    // Never drain an oversized/zip-bomb entry inside closeEntry().
+                    if (!skipCloseEntry) {
+                        zip.closeEntry()
+                    }
                 }
+                if (abortArchive) break
             }
         }
 

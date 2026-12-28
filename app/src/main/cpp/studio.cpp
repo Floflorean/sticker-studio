@@ -26,7 +26,7 @@ extern "C" JNIEXPORT jintArray JNICALL Java_com_stickerstudio_NativeWebp_info(JN
     if(WebPDemuxGetFrame(d,1,&it)) { do { duration+=it.duration; minDelay=std::min(minDelay,it.duration); } while(WebPDemuxNextFrame(&it)); WebPDemuxReleaseIterator(&it); }
     if(duration>INT32_MAX){WebPDemuxDelete(d);fail(e,"WebP duration is too long");return nullptr;}
     jint a[]={static_cast<int>(WebPDemuxGetI(d,WEBP_FF_CANVAS_WIDTH)),static_cast<int>(WebPDemuxGetI(d,WEBP_FF_CANVAS_HEIGHT)),static_cast<int>(duration),static_cast<int>(WebPDemuxGetI(d,WEBP_FF_FORMAT_FLAGS)&ANIMATION_FLAG),minDelay};
-    WebPDemuxDelete(d); auto out=e->NewIntArray(5); e->SetIntArrayRegion(out,0,5,a); return out;
+    WebPDemuxDelete(d); auto out=e->NewIntArray(5); if(out) e->SetIntArrayRegion(out,0,5,a); return out;
 } catch (const std::bad_alloc&) { fail(e,"Not enough memory for this media"); return 0; }
 struct Decoder { std::vector<uint8_t> bytes; WebPAnimDecoder* decoder=nullptr; ~Decoder(){if(decoder)WebPAnimDecoderDelete(decoder);} };
 // Mux two identical frames without re-encoding or animation-frame deduplication.
@@ -111,7 +111,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_stickerstudio_NativeWebp_addFrame(JNI
 } catch (const std::bad_alloc&) { fail(e,"Not enough memory for this media"); return; }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_stickerstudio_NativeWebp_finish(JNIEnv* e,jobject,jlong h,jint time) try {
     auto* enc=reinterpret_cast<Encoder*>(h); WebPData data; WebPDataInit(&data);
-    if(!enc || !WebPAnimEncoderAdd(enc->encoder,nullptr,time,nullptr) || !WebPAnimEncoderAssemble(enc->encoder,&data)){fail(e,"Animation assembly failed");return nullptr;}
+    if(!enc || !WebPAnimEncoderAdd(enc->encoder,nullptr,time,nullptr) || !WebPAnimEncoderAssemble(enc->encoder,&data)){WebPDataClear(&data);fail(e,"Animation assembly failed");return nullptr;}
     auto out=e->NewByteArray(static_cast<jsize>(data.size)); if(out)e->SetByteArrayRegion(out,0,static_cast<jsize>(data.size),reinterpret_cast<const jbyte*>(data.bytes)); WebPDataClear(&data); return out;
 } catch (const std::bad_alloc&) { fail(e,"Not enough memory for this media"); return 0; }
 extern "C" JNIEXPORT void JNICALL Java_com_stickerstudio_NativeWebp_closeEncoder(JNIEnv*,jobject,jlong h){delete reinterpret_cast<Encoder*>(h);}

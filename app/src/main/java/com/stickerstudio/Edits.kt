@@ -269,104 +269,123 @@ object Renderer {
                     Matrix().apply { postRotate(turns * 90f) },
                     true,
                 )
-        val l = (edit.left.coerceIn(0f, .95f) * rotated.width).toInt()
-        val t = (edit.top.coerceIn(0f, .95f) * rotated.height).toInt()
-        val r =
-            (edit.right.coerceIn(edit.left + .05f, 1f) * rotated.width)
-                .toInt()
-                .coerceAtMost(rotated.width)
-        val b =
-            (edit.bottom.coerceIn(edit.top + .05f, 1f) * rotated.height)
-                .toInt()
-                .coerceAtMost(rotated.height)
+        val safeL = edit.left.coerceIn(0f, .95f)
+        val safeT = edit.top.coerceIn(0f, .95f)
+        val safeR = edit.right.coerceIn(safeL + .05f, 1f)
+        val safeB = edit.bottom.coerceIn(safeT + .05f, 1f)
+        val l = (safeL * rotated.width).toInt().coerceIn(0, (rotated.width - 1).coerceAtLeast(0))
+        val t = (safeT * rotated.height).toInt().coerceIn(0, (rotated.height - 1).coerceAtLeast(0))
+        val r = (safeR * rotated.width).toInt().coerceIn(l + 1, rotated.width)
+        val b = (safeB * rotated.height).toInt().coerceIn(t + 1, rotated.height)
         val clean = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-        // Keep brush coordinates fixed while changing the outline width.
-        val margin = if (still) 28f else 0f
-        val scale = min((512 - 2 * margin) / (r - l), (512 - 2 * margin) / (b - t))
-        val w = (r - l) * scale
-        val h = (b - t) * scale
-        Canvas(clean)
-            .drawBitmap(
-                rotated,
-                Rect(l, t, r, b),
-                RectF((512 - w) / 2, (512 - h) / 2, (512 + w) / 2, (512 + h) / 2),
-                Paint(3),
-            )
+        try {
+            // Keep brush coordinates fixed while changing the outline width.
+            val margin = if (still) 28f else 0f
+            val scale = min((512 - 2 * margin) / (r - l), (512 - 2 * margin) / (b - t))
+            val w = (r - l) * scale
+            val h = (b - t) * scale
+            Canvas(clean)
+                .drawBitmap(
+                    rotated,
+                    Rect(l, t, r, b),
+                    RectF((512 - w) / 2, (512 - h) / 2, (512 + w) / 2, (512 + h) / 2),
+                    Paint(3),
+                )
+        } catch (tErr: Throwable) {
+            if (rotated !== source && !rotated.isRecycled) rotated.recycle()
+            if (!clean.isRecycled) clean.recycle()
+            throw tErr
+        }
         if (rotated !== source) rotated.recycle()
         if (!still) return clean
         val mask = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-        val mc = Canvas(mask)
-        mc.drawColor(Color.WHITE)
-        edit.strokes.forEach { s ->
-            val p =
-                Paint(3).apply {
-                    color = Color.WHITE
-                    style = Paint.Style.STROKE
-                    strokeWidth = s.size
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                    if (!s.restore) xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+        try {
+            val mc = Canvas(mask)
+            mc.drawColor(Color.WHITE)
+            edit.strokes.forEach { s ->
+                val p =
+                    Paint(3).apply {
+                        color = Color.WHITE
+                        style = Paint.Style.STROKE
+                        strokeWidth = s.size
+                        strokeCap = Paint.Cap.ROUND
+                        strokeJoin = Paint.Join.ROUND
+                        if (!s.restore) xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                    }
+                val path = Path()
+                s.points.forEachIndexed { i, point ->
+                    if (i == 0) path.moveTo(point.x * 512, point.y * 512)
+                    else path.lineTo(point.x * 512, point.y * 512)
                 }
-            val path = Path()
-            s.points.forEachIndexed { i, point ->
-                if (i == 0) path.moveTo(point.x * 512, point.y * 512)
-                else path.lineTo(point.x * 512, point.y * 512)
+                if (s.points.size == 1) {
+                    val point = s.points[0]
+                    mc.drawCircle(
+                        point.x * 512,
+                        point.y * 512,
+                        s.size / 2,
+                        p.apply { style = Paint.Style.FILL },
+                    )
+                } else mc.drawPath(path, p)
             }
-            if (s.points.size == 1) {
-                val point = s.points[0]
-                mc.drawCircle(
-                    point.x * 512,
-                    point.y * 512,
-                    s.size / 2,
-                    p.apply { style = Paint.Style.FILL },
+            Canvas(clean)
+                .drawBitmap(
+                    mask,
+                    0f,
+                    0f,
+                    Paint(3).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) },
                 )
-            } else mc.drawPath(path, p)
+        } catch (tErr: Throwable) {
+            if (!clean.isRecycled) clean.recycle()
+            throw tErr
+        } finally {
+            if (!mask.isRecycled) mask.recycle()
         }
-        Canvas(clean)
-            .drawBitmap(
-                mask,
-                0f,
-                0f,
-                Paint(3).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) },
-            )
-        mask.recycle()
         val out = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        if (edit.outline > 0) {
-            val pixels = IntArray(512 * 512)
-            clean.getPixels(pixels, 0, 512, 0, 0, 512, 512)
-            val alphaValues = IntArray(pixels.size) { pixels[it] ushr 24 }
-            val radius = edit.outline.toInt().coerceIn(0, 20)
-            val dilated = AlphaDilation.dilate(alphaValues, 512, radius, checkpoint)
-            for (i in pixels.indices) pixels[i] = (dilated[i] shl 24) or 0x00ffffff
-            val alpha = Bitmap.createBitmap(pixels, 512, 512, Bitmap.Config.ARGB_8888)
-            canvas.drawBitmap(alpha, 0f, 0f, null)
-            alpha.recycle()
-        }
-        canvas.drawBitmap(clean, 0f, 0f, null)
-        clean.recycle()
-        if (edit.text.isNotBlank()) {
-            val outlineColor = if (edit.textColor == Color.BLACK) Color.WHITE else Color.BLACK
-            val p =
-                Paint(3).apply {
-                    textSize = edit.textSize
-                    typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                    color = outlineColor
-                    style = Paint.Style.STROKE
-                    strokeWidth = 6f
+        try {
+            val canvas = Canvas(out)
+            if (edit.outline > 0) {
+                val pixels = IntArray(512 * 512)
+                clean.getPixels(pixels, 0, 512, 0, 0, 512, 512)
+                val alphaValues = IntArray(pixels.size) { pixels[it] ushr 24 }
+                val radius = edit.outline.toInt().coerceIn(0, 20)
+                val dilated = AlphaDilation.dilate(alphaValues, 512, radius, checkpoint)
+                for (i in pixels.indices) pixels[i] = (dilated[i] shl 24) or 0x00ffffff
+                val alpha = Bitmap.createBitmap(pixels, 512, 512, Bitmap.Config.ARGB_8888)
+                try {
+                    canvas.drawBitmap(alpha, 0f, 0f, null)
+                } finally {
+                    alpha.recycle()
                 }
-            val lines = edit.text.split('\n')
-            lines.forEachIndexed { index, line ->
-                val y = edit.textY * 512 + index * edit.textSize * 1.1f
-                p.style = Paint.Style.STROKE
-                p.color = outlineColor
-                canvas.drawText(line, edit.textX * 512, y, p)
-                p.style = Paint.Style.FILL
-                p.color = edit.textColor
-                canvas.drawText(line, edit.textX * 512, y, p)
             }
+            canvas.drawBitmap(clean, 0f, 0f, null)
+            if (edit.text.isNotBlank()) {
+                val outlineColor = if (edit.textColor == Color.BLACK) Color.WHITE else Color.BLACK
+                val p =
+                    Paint(3).apply {
+                        textSize = edit.textSize
+                        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                        textAlign = Paint.Align.CENTER
+                        color = outlineColor
+                        style = Paint.Style.STROKE
+                        strokeWidth = 6f
+                    }
+                val lines = edit.text.split('\n')
+                lines.forEachIndexed { index, line ->
+                    val y = edit.textY * 512 + index * edit.textSize * 1.1f
+                    p.style = Paint.Style.STROKE
+                    p.color = outlineColor
+                    canvas.drawText(line, edit.textX * 512, y, p)
+                    p.style = Paint.Style.FILL
+                    p.color = edit.textColor
+                    canvas.drawText(line, edit.textX * 512, y, p)
+                }
+            }
+            return out
+        } catch (tErr: Throwable) {
+            if (!out.isRecycled) out.recycle()
+            throw tErr
+        } finally {
+            if (!clean.isRecycled) clean.recycle()
         }
-        return out
     }
 }

@@ -526,6 +526,7 @@ fun StudioApp(
             )
         }
         model.busy?.let { label ->
+            val progress by model.progress.collectAsState()
             Dialog(onDismissRequest = {}) {
                 Surface(shape = RoundedCornerShape(24.dp), color = colors.surfaceCard) {
                     Column(
@@ -534,13 +535,13 @@ fun StudioApp(
                     ) {
                         Text(label, style = StudioType.TitleNav, color = colors.textPrimary)
                         LinearProgressIndicator(
-                            progress = { model.progress.coerceIn(0f, 1f) },
+                            progress = { progress.coerceIn(0f, 1f) },
                             color = colors.accentSolid,
                             trackColor = colors.surfaceHigh,
                             modifier = Modifier.fillMaxWidth().clip(CircleShape),
                         )
                         Text(
-                            "${(model.progress * 100).toInt()}% · Processing on device",
+                            "${(progress * 100).toInt()}% · Processing on device",
                             style = StudioType.Caption,
                             color = colors.textSecondary,
                         )
@@ -782,12 +783,11 @@ private fun PackLibrary(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // Quick action pills (borderless tonal, zero purple hero box)
         item {
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(bottom = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 PillActionButton(
@@ -815,7 +815,7 @@ private fun PackLibrary(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.surfaceCard,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
                 ) {
                     Column {
                         unpacked?.let { u ->
@@ -856,7 +856,10 @@ private fun PackLibrary(
 
         // Section header: Packs + Export all
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.padding(bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -940,32 +943,40 @@ private fun PackLibrary(
                             )
                         }
                     }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surfaceCard,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column {
-                            userPacks.forEachIndexed { idx, c ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 82.dp),
-                                        thickness = 0.5.dp,
-                                        color = colors.divider,
-                                    )
-                                }
-                                PackRow(
-                                    c = c,
-                                    repo = repo,
-                                    onClick = {
-                                        haptics.tick()
-                                        open(c.pack.id)
-                                    },
-                                )
-                            }
-                        }
+                }
+            }
+        }
+        if (userPacks.isNotEmpty()) {
+            itemsIndexed(userPacks, key = { _, c -> c.pack.id }) { idx, c ->
+                val isFirst = idx == 0
+                val isLast = idx == userPacks.lastIndex
+                val shape = RoundedCornerShape(
+                    topStart = if (isFirst) 16.dp else 0.dp,
+                    topEnd = if (isFirst) 16.dp else 0.dp,
+                    bottomStart = if (isLast) 16.dp else 0.dp,
+                    bottomEnd = if (isLast) 16.dp else 0.dp,
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(colors.surfaceCard),
+                ) {
+                    if (!isFirst) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 82.dp),
+                            thickness = 0.5.dp,
+                            color = colors.divider,
+                        )
                     }
+                    PackRow(
+                        c = c,
+                        repo = repo,
+                        onClick = {
+                            haptics.tick()
+                            open(c.pack.id)
+                        },
+                    )
                 }
             }
         }
@@ -2052,7 +2063,7 @@ fun MediaThumbnail(media: Incoming, modifier: Modifier = Modifier) {
             produceState<android.graphics.Bitmap?>(null, media.file) {
                 value =
                     withContext(Dispatchers.IO) {
-                        runCatching { MediaEngine.firstFrame(media.file) }.getOrNull()
+                        runCatching { MediaEngine.firstFrame(media.file, maxEdge = 256) }.getOrNull()
                     }
             }
         bitmap?.let {

@@ -192,7 +192,8 @@ object MediaEngine {
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(file.path)
-                return r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST, 1024, 1024)
+                val target = maxEdge.coerceIn(64, 1024)
+                return r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST, target, target)
                     ?: error("Cannot decode video")
             } finally {
                 r.release()
@@ -404,7 +405,12 @@ abstract class FrameSource : AutoCloseable {
                                     media.height,
                                     Bitmap.Config.ARGB_8888,
                                 )
-                            val t = NativeWebp.nextFrame(handle, b)
+                            val t = try {
+                                NativeWebp.nextFrame(handle, b)
+                            } catch (e: Throwable) {
+                                b.recycle()
+                                throw e
+                            }
                             if (t < 0) {
                                 exhausted = true
                                 b.recycle()

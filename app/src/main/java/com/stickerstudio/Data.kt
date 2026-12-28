@@ -53,8 +53,10 @@ data class PackContents(
     @Embedded val pack: Pack,
     @Relation(parentColumn = "id", entityColumn = "packId") val unsorted: List<Sticker>,
 ) {
-    val stickers
-        get() = unsorted.sortedBy { it.position }
+    @delegate:Ignore
+    val stickers: List<Sticker> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        unsorted.sortedBy { it.position }
+    }
 }
 
 @Dao
@@ -206,8 +208,9 @@ class Repository(val context: Context) {
     fun remove(s: Sticker) {
         db.runInTransaction {
             dao.deleteSticker(s.id)
-            val p = dao.pack(s.packId)!!.pack
-            val remaining = dao.pack(s.packId)!!.stickers
+            val contents = dao.pack(s.packId) ?: return@runInTransaction
+            val p = contents.pack
+            val remaining = contents.stickers
             val tray = if (remaining.isEmpty()) "" else p.tray
             dao.update(
                 p.copy(
@@ -226,9 +229,10 @@ class Repository(val context: Context) {
 
     fun move(s: Sticker, delta: Int) {
         db.runInTransaction {
-            val contents = dao.pack(s.packId)!!
+            val contents = dao.pack(s.packId) ?: return@runInTransaction
             val list = contents.stickers.toMutableList()
             val from = list.indexOfFirst { it.id == s.id }
+            if (from < 0) return@runInTransaction
             val to = (from + delta).coerceIn(0, list.lastIndex)
             list.add(to, list.removeAt(from))
             list.forEachIndexed { i, item -> dao.update(item.copy(position = i)) }
@@ -401,7 +405,7 @@ class Repository(val context: Context) {
         try {
             MediaEngine.writeTray(bitmap, out)
             db.runInTransaction {
-                val p = dao.pack(s.packId)!!.pack
+                val p = dao.pack(s.packId)?.pack ?: error("Pack was deleted")
                 dao.update(p.copy(tray = name, version = p.version + 1))
             }
         } finally {
@@ -501,7 +505,7 @@ class Repository(val context: Context) {
 
     fun hide(id: String) {
         db.runInTransaction {
-            val p = dao.pack(id)!!.pack
+            val p = dao.pack(id)?.pack ?: return@runInTransaction
             dao.update(p.copy(exposed = false))
         }
         notifyChange()
